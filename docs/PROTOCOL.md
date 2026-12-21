@@ -117,7 +117,9 @@ message ProxyPacket {
 
 ### 3.2 UDP Channel (`new_udp_proto`, TX `0x10087235` / RX `0x100850a0`)
 
-Symmetric 14-byte header over a single UDP socket to `<node_ip>:<node_udp_port>`:
+The Linux client uses one connected UDP socket to `<node_ip>:<node_udp_port>` per client and game server address/port pair. These sockets share the authenticated relay session. A reply on its original socket is matched by the game server address and port, even when the returned channel ID is zero or duplicated. For replies arriving on a different socket, the client checks the server and channel together and discards ambiguous matches.
+
+The symmetric 14-byte header is unchanged.
 
 ```
 Offset  Size  Field        Notes

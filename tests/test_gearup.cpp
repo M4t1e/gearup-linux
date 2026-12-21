@@ -7,14 +7,18 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <atomic>
 #include <cassert>
+#include <chrono>
 #include <clocale>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -276,7 +280,161 @@ void test_route_cidr_conversion() {
     std::cout << "[PASS] test_route_cidr_conversion\n";
 }
 
-void test_mock_relay_end_to_end() {
+void test_udp_instances(Tun2ProxySession& session, int control_fd, int relay_fd, uint16_t tcp_port,
+                        uint16_t udp_port) {
+    TunnelConfig cfg;
+    cfg.relay_ip = "127.0.0.1";
+    cfg.relay_tcp_port = tcp_port;
+    cfg.relay_udp_port = udp_port;
+    cfg.max_udp_sessions = 3;
+    cfg.udp_timeout_sec = 1;
+    cfg.stats_interval_sec = 0;
+    cfg.verbose = true;
+    TunnelDaemon tunnel(cfg, session);
+    std::thread worker([&] { CHECK(tunnel.run() == 0); });
+
+    // The test runs in a private netns; wait for the daemon's UDP listener.
+    char listener[32];
+    std::snprintf(listener, sizeof(listener), "%08X:%04X ", htonl(INADDR_LOOPBACK), cfg.listen_udp_port);
+    bool ready = false;
+    for (int i = 0; i < 200 && !ready; ++i) {
+        std::ifstream file("/proc/net/udp");
+        std::string row;
+        while (std::getline(file, row)) {
+            if (row.find(listener) != std::string::npos) ready = true;
+        }
+        if (!ready) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(ready);
+    const auto& info = session.info();
+    auto connect_game = [](int fd, bool alternate) {
+        sockaddr_in dst{};
+        dst.sin_family = AF_INET;
+        dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK + (alternate ? 2 : 1));
+        dst.sin_port = htons(alternate ? 22102 : 22101);
+        CHECK(::connect(fd, reinterpret_cast<sockaddr*>(&dst), sizeof(dst)) == 0);
+    };
+    auto game_socket = [&](bool alternate) {
+        int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        CHECK(fd >= 0);
+        connect_game(fd, alternate);
+        return fd;
+    };
+    auto readable = [](int fd, int timeout) {
+        pollfd p{fd, POLLIN, 0};
+        return ::poll(&p, 1, timeout) == 1 && (p.revents & POLLIN);
+    };
+    struct Request {
+        sockaddr_in peer;
+        proto::NewUdpPacket packet;
+    };
+    auto request = [&](int fd, uint8_t tag) {
+        CHECK(::send(fd, &tag, 1, 0) == 1);
+        CHECK(readable(relay_fd, 1000));
+        sockaddr_in peer{};
+        socklen_t len = sizeof(peer);
+        uint8_t buf[128];
+        auto size = ::recvfrom(relay_fd, buf, sizeof(buf), 0, reinterpret_cast<sockaddr*>(&peer), &len);
+        CHECK(size > 0);
+        auto packet = proto::decode_new_udp({buf, static_cast<std::size_t>(size)}, true, info.xor_key_byte);
+        CHECK(packet && packet->session_id == info.session_id && packet->channel_id);
+        CHECK(packet->payload.size() == 1 && packet->payload[0] == tag);
+        return Request{peer, std::move(*packet)};
+    };
+    auto reply = [&](const Request& req, uint16_t channel, const sockaddr_in& peer, uint32_t sid) {
+        auto bytes = proto::encode_new_udp(sid, req.packet.ipv4_be, req.packet.port_be, channel,
+                                           req.packet.payload, true, info.xor_key_byte);
+        CHECK(::sendto(relay_fd, bytes.data(), bytes.size(), 0,
+                       reinterpret_cast<const sockaddr*>(&peer), sizeof(peer)) == ssize_t(bytes.size()));
+    };
+    auto expect = [&](int fd, uint8_t tag) {
+        uint8_t buf[8]{};
+        CHECK(readable(fd, 1000));
+        CHECK(::recv(fd, buf, sizeof(buf), 0) == 1 && buf[0] == tag);
+    };
+
+    for (bool different : {true, false}) {
+        for (bool reverse : {false, true}) {
+            const int first = game_socket(false);
+            const int second = game_socket(different);
+            const int a = reverse ? second : first;
+            const int b = reverse ? first : second;
+            auto x = request(a, 'A');
+            auto y = request(b, 'B');
+            CHECK(x.packet.channel_id != y.packet.channel_id);
+            CHECK((x.packet.ipv4_be != y.packet.ipv4_be) == different);
+            std::cout << "[multi] different_servers=" << different << " reverse=" << reverse
+                      << " uplinks=" << ntohs(x.peer.sin_port) << "," << ntohs(y.peer.sin_port) << std::endl;
+
+            reply(y, y.packet.channel_id, y.peer, info.session_id);
+            reply(x, x.packet.channel_id, x.peer, info.session_id);
+            expect(b, 'B');
+            expect(a, 'A');
+            std::cout << "[multi] normal channel IDs OK" << std::endl;
+            // Opposite order, a relay repeating the first ID, then no ID at all.
+            reply(y, x.packet.channel_id, y.peer, info.session_id);
+            reply(x, x.packet.channel_id, x.peer, info.session_id);
+            expect(b, 'B');
+            expect(a, 'A');
+            CHECK(x.peer.sin_port != y.peer.sin_port);
+            auto again = request(a, 'C');
+            CHECK(again.peer.sin_port == x.peer.sin_port);
+            CHECK(again.packet.channel_id == x.packet.channel_id);
+            reply(y, 0, y.peer, info.session_id);
+            reply(again, 0, again.peer, info.session_id);
+            expect(a, 'C');
+            expect(b, 'B');
+
+            reply(x, x.packet.channel_id, x.peer, info.session_id + 1);
+            CHECK(!readable(a, 30));
+            reply(y, y.packet.channel_id, y.peer, info.session_id);
+            expect(b, 'B');
+            if (different) {
+                // A relay pinning all replies to one port can still use a valid wire channel.
+                reply(y, y.packet.channel_id, x.peer, info.session_id);
+                expect(b, 'B');
+                if (!reverse) {
+                    reply(y, 0, x.peer, info.session_id);
+                    expect(b, 'B');
+                }
+            } else {
+                const int third = game_socket(true);
+                auto z = request(third, 'D');
+                reply(x, 0, z.peer, info.session_id);
+                CHECK(!readable(a, 30) && !readable(b, 30));
+                reply(x, x.packet.channel_id, z.peer, info.session_id);
+                expect(a, 'A');
+                ::close(third);
+            }
+            ::close(a);
+            ::close(b);
+        }
+    }
+
+    // A reconnect can reuse a client port for another server. Verify that it
+    // gets a fresh mapping and that an expired channel cannot be resurrected.
+    const int client = game_socket(false);
+    auto original = request(client, 'E');
+    connect_game(client, true);
+    auto changed = request(client, 'F');
+    CHECK(original.peer.sin_port != changed.peer.sin_port);
+    reply(changed, 0, changed.peer, info.session_id);
+    expect(client, 'F');
+    std::this_thread::sleep_for(std::chrono::milliseconds(2200));
+    auto fresh = request(client, 'G');
+    CHECK(fresh.packet.channel_id != changed.packet.channel_id);
+    reply(original, original.packet.channel_id, fresh.peer, info.session_id);
+    CHECK(!readable(client, 30));
+    reply(fresh, fresh.packet.channel_id, fresh.peer, info.session_id);
+    expect(client, 'G');
+    ::close(client);
+    ::close(control_fd);
+    worker.join();
+    std::cout << "[PASS] TPROXY multi-instance UDP forwarding\n";
+}
+
+void test_mock_relay_end_to_end(bool multi = false) {
+    int control_fd = -1;
     // Bind local mock relay TCP + UDP sockets on ephemeral ports
     int tcp_srv = ::socket(AF_INET, SOCK_STREAM, 0);
     int udp_srv = ::socket(AF_INET, SOCK_DGRAM, 0);
@@ -392,7 +550,7 @@ void test_mock_relay_end_to_end() {
         ::sendto(udp_srv, urep.data(), urep.size(), 0, reinterpret_cast<sockaddr*>(&peer), plen);
 
         ::close(data_fd);
-        ::close(ctrl_fd);
+        control_fd = ctrl_fd;
     });
 
     // Client side
@@ -468,15 +626,21 @@ void test_mock_relay_end_to_end() {
     ::close(ucli);
 
     server_thread.join();
+    CHECK(ok.load() && control_fd >= 0);
+    if (multi) test_udp_instances(sess, control_fd, udp_srv, tcp_port, udp_port);
+    else ::close(control_fd);
     ::close(tcp_srv);
     ::close(udp_srv);
-    CHECK(ok.load());
     std::cout << "[PASS] test_mock_relay_end_to_end (RC2-128-ECB + cmd=1/4/8 + XOR new_udp_proto)\n";
 }
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--udp-instances") {
+        test_mock_relay_end_to_end(true);
+        return 0;
+    }
     test_md5_and_adjust_key();
     test_stateful_rc4();
     test_rc2_128_ecb();

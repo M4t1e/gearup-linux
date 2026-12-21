@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <iterator>
 #include <list>
 #include <memory>
 #include <sstream>
@@ -38,6 +39,7 @@ using Clock = std::chrono::steady_clock;
 constexpr std::size_t kTcpBufferCapacity = 65536;
 constexpr std::size_t kMaxReplySockets = 256;
 constexpr int kMaxEpollEvents = 128;
+constexpr uint64_t kUdpEvent = uint64_t{1} << 63;
 
 class UniqueFd {
 public:
@@ -157,10 +159,25 @@ struct TcpConn {
     uint32_t relay_events = 0;
 };
 
+struct UdpFlow {
+    EndpointKey client;
+    EndpointKey server;
+    bool operator==(const UdpFlow&) const noexcept = default;
+};
+
+struct UdpFlowHash {
+    std::size_t operator()(const UdpFlow& flow) const noexcept {
+        return EndpointKeyHash{}(flow.client) ^ (EndpointKeyHash{}(flow.server) << 1);
+    }
+};
+
 struct UdpSession {
-    uint16_t channel_id = 0;
-    EndpointKey client{};
-    EndpointKey last_server{};
+    UdpFlow flow{};
+    UniqueFd upstream;
+    uint64_t token = 0;
+    uint64_t tx = 0;
+    uint64_t rx = 0;
+    uint64_t mismatches = 0;
     FlowActivity activity;
     Clock::time_point last_active = Clock::now();
 };
@@ -213,7 +230,14 @@ public:
                 return 1;
             }
             for (int i = 0; i < n; ++i) {
-                int fd = evs[i].data.fd;
+                const auto token = evs[i].data.u64;
+                if (token & kUdpEvent) {
+                    auto it = udp_sessions_.find(static_cast<uint16_t>(token));
+                    if (it != udp_sessions_.end() && it->second.token == token)
+                        read_relay_udp(it->second);
+                    continue;
+                }
+                int fd = static_cast<int>(token);
                 uint32_t mask = evs[i].events;
 
                 if (fd == signal_fd_.get()) {
@@ -265,8 +289,6 @@ public:
                     accept_tproxy_tcp();
                 } else if (fd == udp_listen_fd_.get()) {
                     read_tproxy_udp();
-                } else if (fd == relay_udp_fd_.get()) {
-                    read_relay_udp();
                 } else {
                     handle_tcp_fd(fd, mask);
                 }
@@ -286,18 +308,18 @@ private:
     UniqueFd timer_fd_;
     UniqueFd tcp_listen_fd_;
     UniqueFd udp_listen_fd_;
-    UniqueFd relay_udp_fd_;
     bool stdin_watched_ = false;
 
     uint64_t next_tcp_id_ = 1;
     uint16_t next_tcp_channel_ = 1;
-    uint16_t next_udp_channel_ = 1;
+    uint64_t next_udp_token_ = kUdpEvent | 1;
     std::unordered_map<uint64_t, std::unique_ptr<TcpConn>> tcp_conns_;
     std::unordered_map<int, uint64_t> fd_to_tcp_;
 
-    std::unordered_map<EndpointKey, uint16_t, EndpointKeyHash> client_to_udp_ch_;
-    std::unordered_map<uint16_t, UdpSession> udp_sessions_;
-    std::unordered_map<EndpointKey, uint16_t, EndpointKeyHash> dst_to_last_udp_ch_;
+    using UdpSessions = std::unordered_map<uint16_t, UdpSession>;
+    std::unordered_map<UdpFlow, uint16_t, UdpFlowHash> flow_to_udp_ch_;
+    std::unordered_multimap<EndpointKey, uint16_t, EndpointKeyHash> server_channels_;
+    UdpSessions udp_sessions_;
 
     std::list<ReplySocketEntry> reply_lru_;
     std::unordered_map<EndpointKey, std::list<ReplySocketEntry>::iterator, EndpointKeyHash> reply_map_;
@@ -313,14 +335,14 @@ private:
     bool epoll_add(int fd, uint32_t events) {
         epoll_event ev{};
         ev.events = events;
-        ev.data.fd = fd;
+        ev.data.u64 = static_cast<uint64_t>(fd);
         return ::epoll_ctl(epoll_fd_.get(), EPOLL_CTL_ADD, fd, &ev) == 0;
     }
 
     bool epoll_mod(int fd, uint32_t events) {
         epoll_event ev{};
         ev.events = events;
-        ev.data.fd = fd;
+        ev.data.u64 = static_cast<uint64_t>(fd);
         return ::epoll_ctl(epoll_fd_.get(), EPOLL_CTL_MOD, fd, &ev) == 0;
     }
 
@@ -426,26 +448,6 @@ private:
             return false;
         }
 
-        // Upstream UDP socket connected to GearUP relay node
-        relay_udp_fd_.reset(::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
-        if (!relay_udp_fd_) {
-            std::perror("socket(relay_udp)");
-            return false;
-        }
-        ::setsockopt(relay_udp_fd_.get(), SOL_SOCKET, SO_RCVBUF, &buf_sz, sizeof(buf_sz));
-        ::setsockopt(relay_udp_fd_.get(), SOL_SOCKET, SO_SNDBUF, &buf_sz, sizeof(buf_sz));
-        set_bypass_mark(relay_udp_fd_.get());
-        sockaddr_in relay_udp_addr{};
-        relay_udp_addr.sin_family = AF_INET;
-        relay_udp_addr.sin_addr.s_addr = relay_ip_be_;
-        relay_udp_addr.sin_port = htons(cfg_.relay_udp_port);
-        if (::connect(relay_udp_fd_.get(), reinterpret_cast<sockaddr*>(&relay_udp_addr),
-                      sizeof(relay_udp_addr)) != 0 ||
-            !epoll_add(relay_udp_fd_.get(), EPOLLIN)) {
-            std::perror("connect(relay_udp)");
-            return false;
-        }
-
         return true;
     }
 
@@ -469,8 +471,7 @@ private:
         for (auto it = udp_sessions_.begin(); it != udp_sessions_.end();) {
             auto idle = std::chrono::duration_cast<std::chrono::seconds>(now - it->second.last_active).count();
             if (idle >= cfg_.udp_timeout_sec) {
-                client_to_udp_ch_.erase(it->second.client);
-                it = udp_sessions_.erase(it);
+                it = close_udp(it);
             } else {
                 ++it;
             }
@@ -496,8 +497,8 @@ private:
                     c->activity.write(stats, stamp, 't', c->client.ipv4_be, ntohs(c->client.port_be),
                                       c->orig_dst.ipv4_be, ntohs(c->orig_dst.port_be));
                 for (const auto& [id, s] : udp_sessions_)
-                    s.activity.write(stats, stamp, 'u', s.client.ipv4_be, ntohs(s.client.port_be),
-                                     s.last_server.ipv4_be, ntohs(s.last_server.port_be));
+                    s.activity.write(stats, stamp, 'u', s.flow.client.ipv4_be, ntohs(s.flow.client.port_be),
+                                     s.flow.server.ipv4_be, ntohs(s.flow.server.port_be));
             }
             stats << '\n';
             std::cout << stats.str();
@@ -511,45 +512,87 @@ private:
         return ch;
     }
 
-    uint16_t get_or_alloc_udp_channel(EndpointKey client) {
-        auto it = client_to_udp_ch_.find(client);
-        if (it != client_to_udp_ch_.end()) {
-            auto sit = udp_sessions_.find(it->second);
-            if (sit != udp_sessions_.end()) {
-                sit->second.last_active = Clock::now();
-                return it->second;
-            }
+    UdpSessions::iterator close_udp(UdpSessions::iterator it) {
+        const auto& s = it->second;
+        if (cfg_.verbose) {
+            std::cout << "[udp #" << it->first << "] closed client_port=" << ntohs(s.flow.client.port_be)
+                      << " tx=" << s.tx << " rx=" << s.rx << " mismatches=" << s.mismatches << "\n";
         }
-        if (udp_sessions_.size() >= cfg_.max_udp_sessions) {
-            // Evict oldest session
-            auto oldest = udp_sessions_.begin();
-            for (auto i = udp_sessions_.begin(); i != udp_sessions_.end(); ++i) {
-                if (i->second.last_active < oldest->second.last_active) oldest = i;
-            }
-            if (oldest != udp_sessions_.end()) {
-                client_to_udp_ch_.erase(oldest->second.client);
-                udp_sessions_.erase(oldest);
-            }
-        }
-
-        uint16_t ch = 0;
-        for (int tries = 0; tries < 65535; ++tries) {
-            uint16_t cand = next_udp_channel_++;
-            if (cand == 0) continue;
-            if (udp_sessions_.find(cand) == udp_sessions_.end()) {
-                ch = cand;
+        epoll_del(s.upstream.get());
+        flow_to_udp_ch_.erase(s.flow);
+        const auto [begin, end] = server_channels_.equal_range(s.flow.server);
+        for (auto entry = begin; entry != end; ++entry) {
+            if (entry->second == it->first) {
+                server_channels_.erase(entry);
                 break;
             }
         }
-        if (ch == 0) return 0;
+        return udp_sessions_.erase(it);
+    }
 
-        UdpSession s;
-        s.channel_id = ch;
-        s.client = client;
-        s.last_active = Clock::now();
-        udp_sessions_[ch] = s;
-        client_to_udp_ch_[client] = ch;
-        return ch;
+    void evict_oldest_udp() {
+        auto oldest = std::min_element(udp_sessions_.begin(), udp_sessions_.end(),
+            [](const auto& a, const auto& b) { return a.second.last_active < b.second.last_active; });
+        if (oldest != udp_sessions_.end()) close_udp(oldest);
+    }
+
+    UdpSession* get_or_open_udp(UdpFlow flow) {
+        auto found = flow_to_udp_ch_.find(flow);
+        if (found != flow_to_udp_ch_.end()) return &udp_sessions_.at(found->second);
+        if (cfg_.max_udp_sessions == 0) return nullptr;
+        if (udp_sessions_.size() >= cfg_.max_udp_sessions) evict_oldest_udp();
+
+        // Never reuse a live wire channel. The upper bits distinguish queued
+        // epoll events from a previous lifetime of the same channel or fd.
+        uint64_t token = 0;
+        for (unsigned tries = 0; tries < 65536; ++tries) {
+            const auto candidate = next_udp_token_++;
+            const auto channel = static_cast<uint16_t>(candidate);
+            if (channel && !udp_sessions_.contains(channel)) {
+                token = candidate;
+                break;
+            }
+        }
+        if (!token) return nullptr;
+
+        UniqueFd fd(::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
+        if (!fd && errno == EMFILE && !udp_sessions_.empty()) {
+            evict_oldest_udp();
+            fd.reset(::socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
+        }
+        if (!fd) {
+            std::perror("socket(relay_udp)");
+            return nullptr;
+        }
+        int buf_sz = 2 * 1024 * 1024;
+        ::setsockopt(fd.get(), SOL_SOCKET, SO_RCVBUF, &buf_sz, sizeof(buf_sz));
+        ::setsockopt(fd.get(), SOL_SOCKET, SO_SNDBUF, &buf_sz, sizeof(buf_sz));
+        set_bypass_mark(fd.get());
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = relay_ip_be_;
+        addr.sin_port = htons(cfg_.relay_udp_port);
+        epoll_event event{};
+        event.events = EPOLLIN;
+        event.data.u64 = token;
+        if (::connect(fd.get(), reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
+            ::epoll_ctl(epoll_fd_.get(), EPOLL_CTL_ADD, fd.get(), &event) != 0) {
+            std::perror("connect/epoll(relay_udp)");
+            return nullptr;
+        }
+
+        const auto channel = static_cast<uint16_t>(token);
+        auto& s = udp_sessions_[channel];
+        s.flow = flow;
+        s.token = token;
+        s.upstream = std::move(fd);
+        flow_to_udp_ch_.emplace(flow, channel);
+        server_channels_.emplace(flow.server, channel);
+        if (cfg_.verbose) {
+            std::cout << "[udp #" << channel << "] client_port=" << ntohs(flow.client.port_be)
+                      << " -> " << format_ep(flow.server) << "\n";
+        }
+        return &s;
     }
 
     void accept_tproxy_tcp() {
@@ -882,21 +925,22 @@ private:
 
             EndpointKey client_ep{src.sin_addr.s_addr, src.sin_port};
             EndpointKey dst_ep{orig_dst.sin_addr.s_addr, orig_dst.sin_port};
-            uint16_t ch = get_or_alloc_udp_channel(client_ep);
-            if (ch == 0) continue;
-            dst_to_last_udp_ch_[dst_ep] = ch;
+            auto* sess = get_or_open_udp({client_ep, dst_ep});
+            if (!sess) continue;
 
             auto dgram = proto::encode_new_udp(
                 relay_.info().session_id,
                 dst_ep.ipv4_be,
                 dst_ep.port_be,
-                ch,
+                static_cast<uint16_t>(sess->token),
                 std::span<const uint8_t>(buf, static_cast<std::size_t>(n)),
                 relay_.info().udp_encrypt_on,
                 relay_.info().xor_key_byte);
 
-            ssize_t s = ::send(relay_udp_fd_.get(), dgram.data(), dgram.size(), 0);
+            ssize_t s = ::send(sess->upstream.get(), dgram.data(), dgram.size(), 0);
             if (s == static_cast<ssize_t>(dgram.size())) {
+                sess->last_active = Clock::now();
+                ++sess->tx;
                 ++udp_tx_pkts_;
             }
         }
@@ -938,10 +982,27 @@ private:
         return reply_lru_.front().fd.get();
     }
 
-    void read_relay_udp() {
+    UdpSession* udp_recipient(UdpSession& owner, EndpointKey server, uint16_t channel) {
+        // The return port isolates clients even when the relay repeats or omits a channel ID.
+        if (server == owner.flow.server) return &owner;
+
+        // Some replies may arrive on a different uplink. Validate the server
+        // as well as the channel before handing data to another socket.
+        if (channel != 0) {
+            auto it = udp_sessions_.find(channel);
+            if (it == udp_sessions_.end()) return nullptr;
+            if (it->second.flow.server == server) return &it->second;
+        }
+        // Without a usable ID, the server alone is safe only for a unique flow.
+        const auto [begin, end] = server_channels_.equal_range(server);
+        if (begin == end || std::next(begin) != end) return nullptr;
+        return &udp_sessions_.at(begin->second);
+    }
+
+    void read_relay_udp(UdpSession& owner) {
         uint8_t buf[65535];
         while (true) {
-            ssize_t n = ::recv(relay_udp_fd_.get(), buf, sizeof(buf), 0);
+            ssize_t n = ::recv(owner.upstream.get(), buf, sizeof(buf), 0);
             if (n < 0) {
                 if (errno == EAGAIN || errno == EWOULDBLOCK) break;
                 if (errno == EINTR) continue;
@@ -953,40 +1014,27 @@ private:
                 std::span<const uint8_t>(buf, static_cast<std::size_t>(n)),
                 relay_.info().udp_encrypt_on,
                 relay_.info().xor_key_byte);
-            if (!pkt) continue;
+            if (!pkt || pkt->session_id != relay_.info().session_id) continue;
 
             EndpointKey src_ep{pkt->ipv4_be, pkt->port_be};
-            UdpSession* sess = nullptr;
-            if (pkt->channel_id != 0) {
-                auto sit = udp_sessions_.find(pkt->channel_id);
-                if (sit != udp_sessions_.end()) sess = &sit->second;
-            }
-            if (!sess) {
-                // Fallback if relay zeroes channel_id on inbound packet
-                auto dit = dst_to_last_udp_ch_.find(src_ep);
-                if (dit != dst_to_last_udp_ch_.end()) {
-                    auto sit = udp_sessions_.find(dit->second);
-                    if (sit != udp_sessions_.end()) sess = &sit->second;
-                }
-            }
+            auto* sess = udp_recipient(owner, src_ep, pkt->channel_id);
             if (!sess) continue;
+            if (pkt->channel_id != static_cast<uint16_t>(sess->token) || sess != &owner) ++sess->mismatches;
 
-            sess->last_active = Clock::now();
             int reply_fd = get_reply_socket(src_ep);
             if (reply_fd < 0) continue;
 
             sockaddr_in dst{};
             dst.sin_family = AF_INET;
-            dst.sin_addr.s_addr = sess->client.ipv4_be;
-            dst.sin_port = sess->client.port_be;
+            dst.sin_addr.s_addr = sess->flow.client.ipv4_be;
+            dst.sin_port = sess->flow.client.port_be;
             ssize_t sent = ::sendto(reply_fd, pkt->payload.data(), pkt->payload.size(), 0,
                                     reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
             if (sent >= 0) {
+                sess->last_active = Clock::now();
+                ++sess->rx;
                 ++udp_rx_pkts_;
-                if (sent > 0) {
-                    sess->last_server = src_ep;
-                    sess->activity.delivered(monotonic_ms());
-                }
+                if (sent > 0) sess->activity.delivered(monotonic_ms());
             }
         }
     }

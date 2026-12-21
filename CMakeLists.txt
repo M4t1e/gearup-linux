@@ -64,6 +64,9 @@ add_executable(gearup_tests tests/test_gearup.cpp)
 target_link_libraries(gearup_tests PRIVATE gearup_core)
 target_compile_options(gearup_tests PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME gearup_unit_and_relay_tests COMMAND gearup_tests)
+add_test(NAME gearup_udp_instances
+    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/udp_instances.sh $<TARGET_FILE:gearup_tests>)
+set_tests_properties(gearup_udp_instances PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 15)
 
 if(TARGET gearup-linux-gui)
     find_package(Qt6Test QUIET)
