@@ -78,8 +78,8 @@ void update_session_fields(SavedSession& s, const JsonValue& j, const std::strin
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     setWindowTitle("GearUP Linux — Нативный ускоритель игр");
-    resize(980, 680);
-    setMinimumSize(820, 560);
+    resize(1060, 750);
+    setMinimumSize(900, 650);
 
     session_ = SavedSession::load_or_init();
     setupUi();
@@ -371,8 +371,8 @@ void MainWindow::setupUi() {
     auto* boostCard = new QFrame(dashPage);
     boostCard->setObjectName("card");
     auto* bl = new QVBoxLayout(boostCard);
-    bl->setContentsMargins(18, 16, 18, 16);
-    bl->setSpacing(10);
+    bl->setContentsMargins(16, 12, 16, 12);
+    bl->setSpacing(8);
 
     selected_game_title_ = new QLabel("Выберите игру в списке слева", boostCard);
     selected_game_title_->setObjectName("sectionTitle");
@@ -381,6 +381,7 @@ void MainWindow::setupUi() {
     auto* zoneLbl = new QLabel("Регион / игровой сервер:", boostCard);
     zoneLbl->setObjectName("mutedLabel");
     zone_combo_ = new QComboBox(boostCard);
+    zone_combo_->setMinimumHeight(34);
     connect(zone_combo_, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, &MainWindow::onZoneChanged);
     bl->addWidget(zoneLbl);
@@ -391,6 +392,7 @@ void MainWindow::setupUi() {
     nodeLbl->setObjectName("mutedLabel");
     refresh_nodes_btn_ = new QPushButton("Обновить ноды", boostCard);
     refresh_nodes_btn_->setObjectName("secondaryBtn");
+    refresh_nodes_btn_->setMinimumHeight(30);
     connect(refresh_nodes_btn_, &QPushButton::clicked, this, &MainWindow::onRefreshNodes);
     nodeHdr->addWidget(nodeLbl);
     nodeHdr->addStretch();
@@ -398,19 +400,22 @@ void MainWindow::setupUi() {
     bl->addLayout(nodeHdr);
 
     node_combo_ = new QComboBox(boostCard);
+    node_combo_->setMinimumHeight(34);
     bl->addWidget(node_combo_);
 
     boost_btn_ = new QPushButton("ВКЛЮЧИТЬ УСКОРЕНИЕ (BOOST)", boostCard);
     boost_btn_->setObjectName("boostBtnStart");
-    boost_btn_->setMinimumHeight(48);
+    boost_btn_->setFixedHeight(44);
     boost_btn_->setEnabled(false);
     connect(boost_btn_, &QPushButton::clicked, this, &MainWindow::onToggleBoost);
     bl->addWidget(boost_btn_);
 
     boost_state_label_ = new QLabel("Статус: отключено", boostCard);
     boost_state_label_->setObjectName("mutedLabel");
+    boost_state_label_->setWordWrap(true);
     telemetry_label_ = new QLabel("Трафик: TCP 0 | UDP 0", boostCard);
     telemetry_label_->setObjectName("mutedLabel");
+    telemetry_label_->setWordWrap(true);
     bl->addWidget(boost_state_label_);
     bl->addWidget(telemetry_label_);
 
@@ -492,9 +497,9 @@ void MainWindow::setupUi() {
     logLayout->addWidget(log_view_);
 
     splitter->addWidget(logCard);
-    splitter->setStretchFactor(0, 4);
+    splitter->setStretchFactor(0, 5);
     splitter->setStretchFactor(1, 1);
-    splitter->setSizes({460, 150});
+    splitter->setSizes({530, 145});
 
     mainLayout->addWidget(splitter, 1);
     setCentralWidget(root);
@@ -1203,6 +1208,9 @@ void MainWindow::setBoostUiState(const QString& statusText, bool active, bool bu
     boost_active_ = active;
     boost_starting_ = busy;
     boost_state_label_->setText("Статус: " + statusText);
+    boost_state_label_->setObjectName(active ? "accentLabel" : "mutedLabel");
+    boost_state_label_->style()->unpolish(boost_state_label_);
+    boost_state_label_->style()->polish(boost_state_label_);
 
     if (active || busy) {
         boost_btn_->setText(busy ? "ПОДКЛЮЧЕНИЕ... (ОТМЕНИТЬ)" : "ОСТАНОВИТЬ УСКОРЕНИЕ");
