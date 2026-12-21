@@ -46,6 +46,8 @@ inline constexpr int32_t kProxyCmdTcpConnect = 8;  // tun2proxy.dll @ 0x100454b0
 inline constexpr int32_t kProxyCmdTcpBridge = 14;  // tun2proxy.dll @ 0x100476aa
 
 inline constexpr uint32_t kRelayHeartbeatIntervalSec = 60;  // 0xea60 ms @ 0x59c6ae
+inline constexpr uint32_t kTproxyInterceptMark = 0x78;      // nftables TPROXY redirect fwmark
+inline constexpr uint32_t kSocketBypassMark = 0x79;         // SO_MARK set on gearup-linux sockets to prevent routing loops
 inline constexpr std::size_t kMaxFrameBytes = 8u * 1024u * 1024u;
 inline constexpr std::size_t kNewUdpHeaderBytes = 14;
 inline constexpr uint8_t kUdpFlagEncrypted = 0x40;

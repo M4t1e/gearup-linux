@@ -37,6 +37,9 @@ struct GameEntry {
     std::string search_string;
     std::string default_sid;
     std::string type;
+    std::string logo_url;
+    std::string card_url;
+    std::string bg_url;
     int64_t hot_weight = 0;
 };
 
@@ -74,8 +77,22 @@ struct NodesResult {
     std::string acc_token;
     uint16_t default_udp_port = 0;
     std::vector<RelayNode> nodes;
+    std::vector<std::string> vpn_cidrs;     // route_table entries with is_vpn=true (normalized IPv4 CIDRs)
+    std::vector<std::string> bypass_cidrs;  // route_table entries with is_vpn=false
+    std::string game_ping_ip;               // first IP from game_svr_list (e.g. 18.185.151.243)
+    uint16_t game_ping_port = 0;
     JsonValue raw_json;
 };
+
+// Pure helper: converts IPv4 address + dotted subnet mask (e.g. "18.185.151.0", "255.255.255.0")
+// into a normalized public IPv4 CIDR ("18.185.151.0/24"), rejecting invalid/non-contiguous masks and 0.0.0.0/0.
+std::optional<std::string> ipv4_mask_to_cidr(std::string_view ip_str, std::string_view mask_str);
+
+// Writes vpn/bypass CIDRs in simple line format ("vpn <cidr>" / "bypass <cidr>") for gearup-tproxy.sh.
+bool write_routes_file(const std::string& path,
+                       const std::vector<std::string>& vpn_cidrs,
+                       const std::vector<std::string>& bypass_cidrs,
+                       std::string* err = nullptr);
 
 class ControlClient {
 public:

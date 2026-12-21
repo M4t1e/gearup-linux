@@ -1,3 +1,4 @@
+#include "control_client.hpp"
 #include "crypto.hpp"
 #include "json.hpp"
 #include "proto.hpp"
@@ -252,6 +253,29 @@ bool recv_exact_fd(int fd, std::span<uint8_t> data) {
     return true;
 }
 
+void test_route_cidr_conversion() {
+    auto c1 = ipv4_mask_to_cidr("18.185.151.0", "255.255.255.0");
+    CHECK(c1.has_value() && *c1 == "18.185.151.0/24");
+
+    auto c2 = ipv4_mask_to_cidr("3.136.0.0", "255.248.0.0");
+    CHECK(c2.has_value() && *c2 == "3.136.0.0/13");
+
+    auto c3 = ipv4_mask_to_cidr("47.74.58.171", "255.255.255.255");
+    CHECK(c3.has_value() && *c3 == "47.74.58.171/32");
+
+    // Must normalize host bits
+    auto c4 = ipv4_mask_to_cidr("18.185.151.243", "255.255.255.0");
+    CHECK(c4.has_value() && *c4 == "18.185.151.0/24");
+
+    // Must reject 0.0.0.0/0, non-contiguous masks, and private/loopback subnets
+    CHECK(!ipv4_mask_to_cidr("0.0.0.0", "0.0.0.0").has_value());
+    CHECK(!ipv4_mask_to_cidr("18.185.151.0", "255.0.255.0").has_value());
+    CHECK(!ipv4_mask_to_cidr("192.168.1.0", "255.255.255.0").has_value());
+    CHECK(!ipv4_mask_to_cidr("127.0.0.1", "255.255.255.255").has_value());
+    CHECK(!ipv4_mask_to_cidr("10.0.0.0", "255.0.0.0").has_value());
+    std::cout << "[PASS] test_route_cidr_conversion\n";
+}
+
 void test_mock_relay_end_to_end() {
     // Bind local mock relay TCP + UDP sockets on ephemeral ports
     int tcp_srv = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -460,6 +484,7 @@ int main() {
     test_protobuf_and_zlib();
     test_new_udp_proto();
     test_json();
+    test_route_cidr_conversion();
     test_mock_relay_end_to_end();
     std::cout << "All gearup-linux tests passed.\n";
     return 0;

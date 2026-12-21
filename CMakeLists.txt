@@ -30,19 +30,24 @@ target_link_libraries(gearup-linux PRIVATE gearup_core)
 target_compile_options(gearup-linux PRIVATE -Wall -Wextra -Wpedantic)
 
 if(BUILD_GUI)
-    find_package(Qt6 COMPONENTS Widgets QUIET)
-    if(Qt6Widgets_FOUND)
+    find_package(Qt6 COMPONENTS Widgets Network Svg QUIET)
+    if(Qt6Widgets_FOUND AND Qt6Network_FOUND)
         set(CMAKE_AUTOMOC ON)
         add_executable(gearup-linux-gui
             src/gui/main_gui.cpp
+            src/gui/widgets.cpp
+            src/gui/widgets.hpp
             src/gui/main_window.cpp
             src/gui/main_window.hpp
         )
-        target_link_libraries(gearup-linux-gui PRIVATE gearup_core Qt6::Widgets)
+        target_link_libraries(gearup-linux-gui PRIVATE gearup_core Qt6::Widgets Qt6::Network)
+        if(Qt6Svg_FOUND)
+            target_link_libraries(gearup-linux-gui PRIVATE Qt6::Svg)
+        endif()
         target_compile_options(gearup-linux-gui PRIVATE -Wall -Wextra -Wpedantic)
-        message(STATUS "Qt6 Widgets found: building gearup-linux-gui")
+        message(STATUS "Qt6 Widgets+Network found: building native KDE Qt6 gearup-linux-gui")
     else()
-        message(WARNING "Qt6::Widgets not found: skipping gearup-linux-gui (CLI gearup-linux will still be built)")
+        message(WARNING "Qt6::Widgets or Qt6::Network not found: skipping gearup-linux-gui (CLI gearup-linux will still be built)")
     endif()
 endif()
 

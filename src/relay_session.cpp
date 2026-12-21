@@ -121,6 +121,8 @@ bool Tun2ProxySession::connect_and_login(const RelayLoginParams& params, std::st
     ::setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     int one = 1;
     ::setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    uint32_t bypass_mark = proto::build_9240::kSocketBypassMark;
+    (void)::setsockopt(sock, SOL_SOCKET, SO_MARK, &bypass_mark, sizeof(bypass_mark));
 
     sockaddr_in dst{};
     dst.sin_family = AF_INET;

@@ -54,10 +54,11 @@ void print_usage(const char* argv0) {
         << "  games [--search Q]        List/search games via cmd=95539 (works logged in or guest)\n"
         << "  zones --gid <id>          List zones/servers for a game via cmd=95540 (works logged in or guest)\n"
         << "  nodes --gid <g> --sid <s> List relay nodes via cmd=95541 [--limit N] [--all-types] [--raw]\n"
+        << "  routes --gid <g> --sid <s> [--out FILE] Export game route_table CIDRs for multi-window TPROXY\n"
         << "  boost --gid <g> --sid <s> Connect relay and start Linux TPROXY daemon (needs CAP_NET_ADMIN / sudo)\n"
         << "        [--session-file PATH] [--node-index N] [--node-ip IP --node-port P --node-udp-port U --acc-id ID]\n"
         << "        [--zone-id Z --game-name GN --zone-name ZN --server-name SN --node-pass PW]\n"
-        << "        [--listen-tcp 19800] [--listen-udp 19801] [--exit-on-stdin-eof] [--verbose]\n"
+        << "        [--listen-tcp 19800] [--listen-udp 19801] [--stats-interval SEC] [--exit-on-stdin-eof] [--verbose]\n"
         << "  relay --server-ip IP --server-port P --user U --pass PW [--udp-port U]\n"
         << "        [--gid G] [--sid S] [--listen-tcp 19800] [--listen-udp 19801] [--exit-on-stdin-eof] [--verbose]\n"
         << "  raw-rpc --cmd N --body JSON [--auth]  Send raw Control Plane JSON RPC (diagnostic)\n";
@@ -444,6 +445,53 @@ int cmd_nodes(int argc, char** argv) {
     return 0;
 }
 
+int cmd_routes(int argc, char** argv) {
+    std::string gid;
+    std::string sid;
+    std::string out_path;
+    std::string session_file = SavedSession::default_path();
+    for (int i = 2; i < argc; ++i) {
+        std::string_view a = argv[i];
+        if (a == "--gid" && i + 1 < argc) gid = argv[++i];
+        else if (a == "--sid" && i + 1 < argc) sid = argv[++i];
+        else if (a == "--out" && i + 1 < argc) out_path = argv[++i];
+        else if (a == "--session-file" && i + 1 < argc) session_file = argv[++i];
+    }
+    if (gid.empty() || sid.empty()) {
+        std::cerr << "Usage: gearup-linux routes --gid <gid> --sid <sid> [--out FILE] [--session-file PATH]\n";
+        return 2;
+    }
+
+    SavedSession session = SavedSession::load_or_init(session_file);
+    ControlClient ctrl;
+    std::string err;
+    if (!ensure_authenticated_control(ctrl, session, session_file, &err)) {
+        std::cerr << "[routes] " << err << "\n";
+        return 1;
+    }
+
+    const std::string& uid = session.phone_uid.empty() ? session.mac_uid : session.phone_uid;
+    auto res = ctrl.get_acc_nodes(uid, gid, sid, "", &err, true);
+    if (!res) {
+        std::cerr << "[routes] " << err << "\n";
+        return 1;
+    }
+
+    if (!out_path.empty()) {
+        if (!write_routes_file(out_path, res->vpn_cidrs, res->bypass_cidrs, &err)) {
+            std::cerr << "[routes] " << err << "\n";
+            return 1;
+        }
+        std::cout << "[routes] Wrote " << res->vpn_cidrs.size() << " vpn CIDRs and "
+                  << res->bypass_cidrs.size() << " bypass CIDRs to " << out_path << "\n";
+        return 0;
+    }
+
+    for (const auto& c : res->vpn_cidrs) std::cout << "vpn " << c << "\n";
+    for (const auto& c : res->bypass_cidrs) std::cout << "bypass " << c << "\n";
+    return 0;
+}
+
 int cmd_relay(int argc, char** argv) {
     RelayLoginParams lp;
     TunnelConfig tc;
@@ -458,7 +506,10 @@ int cmd_relay(int argc, char** argv) {
         else if (a == "--sid" && i + 1 < argc) lp.server_id = argv[++i];
         else if (a == "--listen-tcp" && i + 1 < argc) { if (!parse_u16(argv[++i], tc.listen_tcp_port)) return 2; }
         else if (a == "--listen-udp" && i + 1 < argc) { if (!parse_u16(argv[++i], tc.listen_udp_port)) return 2; }
-        else if (a == "--exit-on-stdin-eof") tc.exit_on_stdin_eof = true;
+        else if (a == "--stats-interval" && i + 1 < argc) {
+            tc.stats_interval_sec = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+        }
+        else if (a == "--exit-on-stdin-eof") { tc.exit_on_stdin_eof = true; tc.stats_interval_sec = 1; }
         else if (a == "--verbose") tc.verbose = true;
     }
     if (lp.server_ip.empty() || lp.server_port == 0) {
@@ -514,7 +565,10 @@ int cmd_boost(int argc, char** argv) {
         else if (a == "--server-name" && i + 1 < argc) server_name = argv[++i];
         else if (a == "--listen-tcp" && i + 1 < argc) { if (!parse_u16(argv[++i], tc.listen_tcp_port)) return 2; }
         else if (a == "--listen-udp" && i + 1 < argc) { if (!parse_u16(argv[++i], tc.listen_udp_port)) return 2; }
-        else if (a == "--exit-on-stdin-eof") tc.exit_on_stdin_eof = true;
+        else if (a == "--stats-interval" && i + 1 < argc) {
+            tc.stats_interval_sec = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+        }
+        else if (a == "--exit-on-stdin-eof") { tc.exit_on_stdin_eof = true; tc.stats_interval_sec = 1; }
         else if (a == "--verbose") tc.verbose = true;
     }
 
@@ -674,6 +728,7 @@ int main(int argc, char** argv) {
     if (sub == "games") return cmd_games(argc, argv);
     if (sub == "zones") return cmd_zones(argc, argv);
     if (sub == "nodes") return cmd_nodes(argc, argv);
+    if (sub == "routes") return cmd_routes(argc, argv);
     if (sub == "boost") return cmd_boost(argc, argv);
     if (sub == "relay") return cmd_relay(argc, argv);
     if (sub == "raw-rpc") return cmd_raw_rpc(argc, argv);

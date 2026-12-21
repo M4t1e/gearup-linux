@@ -2,11 +2,13 @@
 set -euo pipefail
 
 # Root helper launched by gearup-linux-gui via pkexec.
-# Brings up nftables TPROXY for the user's gearup.slice, runs gearup-linux boost
+# Brings up nftables TPROXY (in routes, global, or cgroup mode), runs gearup-linux boost
 # with --exit-on-stdin-eof, and ALWAYS tears down nftables on exit (zero second password prompt).
 
+MODE="routes"
 TARGET_UID=""
 SESSION_FILE=""
+ROUTES_FILE=""
 GEARUP_BIN=""
 TPROXY_SCRIPT=""
 GID_VAL=""
@@ -26,8 +28,10 @@ VERBOSE="0"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --mode) MODE="$2"; shift 2 ;;
         --uid) TARGET_UID="$2"; shift 2 ;;
         --session-file) SESSION_FILE="$2"; shift 2 ;;
+        --routes-file) ROUTES_FILE="$2"; shift 2 ;;
         --bin) GEARUP_BIN="$2"; shift 2 ;;
         --tproxy) TPROXY_SCRIPT="$2"; shift 2 ;;
         --gid) GID_VAL="$2"; shift 2 ;;
@@ -72,7 +76,21 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM HUP
 
-"${TPROXY_SCRIPT}" up --uid "${TARGET_UID}" --tcp-port "${TCP_PORT}" --udp-port "${UDP_PORT}"
+TPROXY_ARGS=(
+    up
+    --mode "${MODE}"
+    --uid "${TARGET_UID}"
+    --tcp-port "${TCP_PORT}"
+    --udp-port "${UDP_PORT}"
+)
+if [[ -n "${ROUTES_FILE}" ]]; then
+    TPROXY_ARGS+=(--routes-file "${ROUTES_FILE}")
+fi
+if [[ -n "${NODE_IP}" ]]; then
+    TPROXY_ARGS+=(--relay-ip "${NODE_IP}")
+fi
+
+"${TPROXY_SCRIPT}" "${TPROXY_ARGS[@]}"
 TPROXY_UP="1"
 
 ARGS=(

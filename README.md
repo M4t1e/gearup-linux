@@ -7,22 +7,27 @@
 ## Как это работает
 
 ```
-  GearUP Linux GUI (Qt6, ~30 MB RAM)
+  GearUP Linux GUI (нативный KDE Plasma / Breeze Qt6)
+   ├─ Боковая панель в стиле KDE + GearUP: Мои игры (с обложками), Каталог (3800+ игр), Ускорение, Журнал
    ├─ Вход в 1 клик через браузер (Google / Steam / Discord / VK) или Email
-   ├─ Поиск игры, выбор региона (sid) и ноды ускорения
-   └─ Кнопка BOOST -> один графический запрос пароля (pkexec) -> TPROXY + туннель
-                      (при нажатии STOP правила nftables снимаются автоматически без второго пароля)
+   ├─ Живой график пинга, замер RTT до нод, счётчики TCP/UDP (вкл. мультиокна) и трей KDE Plasma
+   └─ Кнопка УСКОРИТЬ -> один графический запрос пароля (pkexec) -> nftables TPROXY + туннель
+                         (при остановке правила nftables снимаются автоматически без второго пароля)
 
-  Игра (Genshin Impact / Steam / Lutris)
-        │  запущена в user cgroup2 slice `gearup.slice` (кнопка в GUI или gearup-run)
-        ▼
-  Linux nftables TPROXY (только процессы внутри `gearup.slice`, остальная система не трогается)
-        │  TCP -> 127.0.0.1:19800, UDP -> 127.0.0.1:19801
-        ▼
+  Три режима маршрутизации (выбираются в окне «Ускорение»):
+   1. Авто-маршруты игры (route_table из cmd=95541, по умолчанию):
+      Перехватывает подсети серверов выбранной игры для ВСЕХ окон, мультиокон и любых лаунчеров
+      (CnepMaKe6u, Lutris, Steam, AAGL, Wine) без gearup-run; браузер и Discord идут напрямую.
+   2. Весь трафик системы (global):
+      Ускоряет весь IPv4-трафик пользователя для всех окон и приложений.
+   3. Только gearup.slice (cgroup):
+      Ускоряет только процессы, запущенные через gearup-run / Steam %command%.
+        │
+        ▼  Linux nftables TPROXY (SO_MARK=0x79 анти-петля) -> TCP 127.0.0.1:19800, UDP 127.0.0.1:19801
   gearup-linux (C++20 epoll daemon, ~10 MB RAM)
-   ├─ Control Plane: TCP glg.booster.gearupportal.com:8764 (Protobuf + RSA-512 -> Stateful RC4)
-   ├─ Relay Control: TCP <node_ip>:<port> (ProxyPacket + RC2-128-ECB + 60s heartbeat)
-   └─ Data Plane:    TCP ProxyPacket cmd=8 + UDP new_udp_proto (14B header + XOR)
+   ├─ Control Plane: TCP glg.booster.gearupportal.com:8764 (Protobuf v9300 + RSA-512 -> Stateful RC4)
+   ├─ Relay Control: TCP <node_ip>:<port> (ProxyPacket + RC2-128-ECB + <channel>@<uid> + 60s heartbeat)
+   └─ Data Plane:    TCP ProxyPacket cmd=8 + UDP new_udp_proto (14B header + XOR, мультиплексирование channel_id)
 ```
 
 Полная спецификация протокола (реверс официальной сборки GearUP PC `2.59.0.490` / `9240`): [docs/PROTOCOL.md](docs/PROTOCOL.md).
@@ -33,17 +38,17 @@
 
 **Arch Linux / CachyOS / SteamOS:**
 ```bash
-sudo pacman -S --needed base-devel cmake ninja openssl zlib curl qt6-base nftables iproute2 polkit
+sudo pacman -S --needed base-devel cmake ninja openssl zlib curl qt6-base qt6-svg nftables iproute2 polkit
 ```
 
 **Ubuntu / Debian:**
 ```bash
-sudo apt install build-essential cmake ninja-build libssl-dev zlib1g-dev libcurl4-openssl-dev qt6-base-dev nftables iproute2 pkexec
+sudo apt install build-essential cmake ninja-build libssl-dev zlib1g-dev libcurl4-openssl-dev qt6-base-dev qt6-svg-dev nftables iproute2 pkexec
 ```
 
 **Fedora:**
 ```bash
-sudo dnf install gcc-c++ cmake ninja-build openssl-devel zlib-devel libcurl-devel qt6-qtbase-devel nftables iproute polkit
+sudo dnf install gcc-c++ cmake ninja-build openssl-devel zlib-devel libcurl-devel qt6-qtbase-devel qt6-qtsvg-devel nftables iproute polkit
 ```
 
 *(Если нужен только консольный бинарник без GUI — собирайте с `-DBUILD_GUI=OFF`.)*
@@ -60,9 +65,8 @@ cd gearup-linux
 
 После этого просто открой **GearUP Linux** из меню приложений (или запусти `gearup-linux-gui`):
 1. Нажми **Google / Steam / Discord / VK** (откроется браузер — войди в свой аккаунт GearUP).
-2. Найди игру в поиске (например, `Genshin`), выбери регион и ноду.
-3. Нажми **ВКЛЮЧИТЬ УСКОРЕНИЕ (BOOST)** -> введи пароль один раз в окне `pkexec`.
-4. Нажми **Запустить Genshin Impact (AAGL)** (или выбери любой другой лаунчер / скопируй строку для Steam Launch Options: `gearup-run %command%`).
+2. Выбери игру в **«Мои игры»** или найди в **«Каталоге»** (поддерживается русский поиск, например `геншин`), выбери регион, режим (`Авто-маршруты` для любых лаунчеров и мультиокон или `Весь трафик`) и ноду (`★` — ближайшие входные ноды).
+3. Нажми **УСКОРИТЬ** -> введи пароль один раз в окне `pkexec` -> запускай игру и сколько угодно мультиокон откуда угодно. При закрытии окна во время активного буста клиент сворачивается в трей KDE Plasma.
 
 Удалить установленные файлы: `./uninstall.sh`.
 
@@ -100,9 +104,8 @@ gearup-run <команда> [аргументы...]
 
 ## Статус проверки (честно)
 
-- **Проверено unit-тестами + локальным mock-relay + offscreen GUI smoke-test (`ctest`):** MD5 (`AdjustKeySize`), Stateful RC4, RC2-128-ECB (RFC 2268 + побайтно с OpenSSL `EVP_rc2_ecb`), RSA-512 keygen/PKCS#1 v1.5, Protobuf `ControlPacket`/`ProxyPacket`, zlib, 14-байтный `new_udp_proto` + XOR, TCP `cmd=8` handshake + echo, UDP XOR echo, запуск и закрытие Qt6 GUI (`QT_QPA_PLATFORM=offscreen`).
-- **Проверено на живых серверах GearUP:** TCP RSA-512 -> 16-byte Stateful RC4 handshake на `glg.booster.gearupportal.com:8764`, шифрованный обмен `cmd=95537`/`95539`, выдача OAuth-ссылок на `win.booster.gearupportal.com/login/social/url/`.
-- **Требует живой проверки с оплаченным аккаунтом:** полный авторизованный цикл `login (95554) -> games (95539) -> zones (95540) -> nodes (95541) -> Tun2ProxySocket (cmd=1) -> реальный игровой трафик`. Если на реальной ноде встретится расхождение в JSON-полях ответа, запустите `gearup-linux nodes --gid <GID> --sid <SID> --raw` и откройте issue (удалив `token`/`password`).
+- **Проверено unit-тестами + локальным mock-relay + offscreen GUI smoke-test (`ctest`):** MD5 (`AdjustKeySize`), Stateful RC4, RC2-128-ECB (RFC 2268 + побайтно с OpenSSL `EVP_rc2_ecb`), RSA-512 keygen/PKCS#1 v1.5, Protobuf `ControlPacket`/`ProxyPacket`, zlib, 14-байтный `new_udp_proto` + XOR, локаленезависимый JSON-парсер (`ru_RU.UTF-8`), нормализация и слияние CIDR `route_table`, TCP `cmd=8` + UDP XOR mock-relay, запуск и закрытие Qt6 GUI (`QT_QPA_PLATFORM=offscreen`).
+- **Проверено вживую end-to-end на реальных серверах GearUP (оплаченный аккаунт):** Google OAuth → `95554` → `95537` (v9300, `200 OK`) → `95539` (3 804 игры) → `95540` (регионы Genshin) → `95541` (335 `tun2proxy`-нод + 335 объединённых `route_table` VPN-подсетей без перекрытий) → `95556` `StartAcc` → `Tun2ProxySocket` `cmd=1` (`<channel>@<uid>`, `result=0`, `session_id`) → `cmd=4` heartbeat → живой `nftables TPROXY` TCP (выход `CF-RAY: FRA`, Франкфурт) и UDP (`new_udp_proto` с сохранением `channel_id` для мультиокон).
 
 ## Лицензия
 

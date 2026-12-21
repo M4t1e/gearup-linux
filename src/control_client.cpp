@@ -17,6 +17,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 
 namespace gearup {
@@ -46,7 +47,139 @@ uint16_t parse_port_value(const JsonValue* v) {
     return static_cast<uint16_t>(p);
 }
 
+void set_bypass_mark_best_effort(int sock) noexcept {
+    uint32_t mark = proto::build_9240::kSocketBypassMark;
+    (void)::setsockopt(sock, SOL_SOCKET, SO_MARK, &mark, sizeof(mark));
+}
+
+bool is_private_or_reserved_ipv4(uint32_t ip_host) noexcept {
+    uint8_t a = static_cast<uint8_t>((ip_host >> 24) & 0xFFu);
+    uint8_t b = static_cast<uint8_t>((ip_host >> 16) & 0xFFu);
+    if (a == 0 || a == 10 || a == 127) return true;
+    if (a == 100 && b >= 64 && b <= 127) return true;
+    if (a == 169 && b == 254) return true;
+    if (a == 172 && b >= 16 && b <= 31) return true;
+    if (a == 192 && b == 168) return true;
+    if (a >= 224) return true;
+    return false;
+}
+
+std::vector<std::string> coalesce_cidrs(const std::set<std::string>& cidrs) {
+    struct Range { uint64_t start; uint64_t end; };
+    std::vector<Range> ranges;
+    ranges.reserve(cidrs.size());
+    for (const auto& c : cidrs) {
+        auto slash = c.find('/');
+        if (slash == std::string::npos) continue;
+        in_addr a{};
+        if (::inet_pton(AF_INET, c.substr(0, slash).c_str(), &a) != 1) continue;
+        int prefix = std::atoi(c.substr(slash + 1).c_str());
+        if (prefix < 8 || prefix > 32) continue;
+        uint64_t size = 1ULL << (32 - prefix);
+        uint64_t start = static_cast<uint64_t>(ntohl(a.s_addr)) & ~(size - 1ULL);
+        ranges.push_back({start, start + size - 1ULL});
+    }
+    if (ranges.empty()) return {};
+    std::sort(ranges.begin(), ranges.end(), [](const Range& a, const Range& b) {
+        return a.start != b.start ? a.start < b.start : a.end < b.end;
+    });
+    std::vector<Range> merged;
+    merged.push_back(ranges[0]);
+    for (std::size_t i = 1; i < ranges.size(); ++i) {
+        if (ranges[i].start <= merged.back().end + 1ULL) {
+            merged.back().end = std::max(merged.back().end, ranges[i].end);
+        } else {
+            merged.push_back(ranges[i]);
+        }
+    }
+    std::vector<std::string> out;
+    out.reserve(merged.size());
+    for (const auto& r : merged) {
+        uint64_t s = r.start;
+        while (s <= r.end) {
+            uint64_t max_align = (s == 0) ? (1ULL << 32) : (s & (~s + 1ULL));
+            uint64_t rem = r.end - s + 1ULL;
+            uint64_t step = 1ULL;
+            while ((step << 1) <= max_align && (step << 1) <= rem) step <<= 1;
+            int prefix = 32;
+            uint64_t t = step;
+            while (t > 1ULL) { t >>= 1; --prefix; }
+            in_addr net_a{};
+            net_a.s_addr = htonl(static_cast<uint32_t>(s));
+            char buf[INET_ADDRSTRLEN]{};
+            if (::inet_ntop(AF_INET, &net_a, buf, sizeof(buf))) {
+                out.push_back(std::string(buf) + "/" + std::to_string(prefix));
+            }
+            s += step;
+        }
+    }
+    return out;
+}
+
 }  // namespace
+
+std::optional<std::string> ipv4_mask_to_cidr(std::string_view ip_str, std::string_view mask_str) {
+    in_addr ip_a{};
+    in_addr mask_a{};
+    std::string ip_s(ip_str);
+    std::string mask_s(mask_str);
+    if (::inet_pton(AF_INET, ip_s.c_str(), &ip_a) != 1 ||
+        ::inet_pton(AF_INET, mask_s.c_str(), &mask_a) != 1) {
+        return std::nullopt;
+    }
+
+    uint32_t mask = ntohl(mask_a.s_addr);
+    if (mask == 0) return std::nullopt;  // Never allow 0.0.0.0/0 from untrusted route_table
+
+    // Verify contiguous leading 1-bits
+    uint32_t inv = ~mask;
+    if ((inv & (inv + 1u)) != 0) return std::nullopt;
+
+    int prefix = 0;
+    uint32_t m = mask;
+    while (m & 0x80000000u) {
+        ++prefix;
+        m <<= 1;
+    }
+    if (prefix < 8 || prefix > 32) return std::nullopt;
+
+    uint32_t net_host = ntohl(ip_a.s_addr) & mask;
+    if (is_private_or_reserved_ipv4(net_host)) return std::nullopt;
+
+    in_addr net_a{};
+    net_a.s_addr = htonl(net_host);
+    char buf[INET_ADDRSTRLEN]{};
+    if (!::inet_ntop(AF_INET, &net_a, buf, sizeof(buf))) return std::nullopt;
+    return std::string(buf) + "/" + std::to_string(prefix);
+}
+
+bool write_routes_file(const std::string& path,
+                       const std::vector<std::string>& vpn_cidrs,
+                       const std::vector<std::string>& bypass_cidrs,
+                       std::string* err) {
+    std::error_code ec;
+    std::filesystem::path p(path);
+    if (p.has_parent_path()) {
+        std::filesystem::create_directories(p.parent_path(), ec);
+    }
+    std::ofstream ofs(path, std::ios::trunc);
+    if (!ofs) {
+        if (err) *err = "Failed to open routes file for write: " + path;
+        return false;
+    }
+    for (const auto& c : vpn_cidrs) {
+        ofs << "vpn " << c << "\n";
+    }
+    for (const auto& c : bypass_cidrs) {
+        ofs << "bypass " << c << "\n";
+    }
+    ofs.flush();
+    if (!ofs) {
+        if (err) *err = "Failed to flush routes file: " + path;
+        return false;
+    }
+    return true;
+}
 
 std::string SavedSession::default_path() {
     const char* xdg = std::getenv("XDG_CONFIG_HOME");
@@ -268,6 +401,7 @@ bool ControlClient::connect_and_handshake(std::string_view host,
         ::setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
         int one = 1;
         ::setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        set_bypass_mark_best_effort(sock);
 
         if (::connect(sock, ai->ai_addr, ai->ai_addrlen) == 0) {
             break;
@@ -509,6 +643,9 @@ std::optional<std::vector<GameEntry>> ControlClient::get_game_list(std::string* 
             if (auto* v = item.find("search_string")) g.search_string = v->as_string();
             if (auto* v = item.find("default_game_server_id")) g.default_sid = v->as_string();
             if (auto* v = item.find("type")) g.type = v->as_string();
+            if (auto* v = item.find("logo_url")) g.logo_url = v->as_string();
+            if (auto* v = item.find("card_url")) g.card_url = v->as_string();
+            if (auto* v = item.find("bg_url")) g.bg_url = v->as_string();
             if (auto* v = item.find("hot_weight")) g.hot_weight = v->as_int(0);
             if (!g.gid.empty()) games.push_back(std::move(g));
         }
@@ -664,6 +801,50 @@ std::optional<NodesResult> ControlClient::get_acc_nodes(std::string_view uid,
         sort_nodes(all_nodes);
         out.nodes = std::move(all_nodes);
     }
+
+    // Parse route_table (is_vpn=true -> vpn_cidrs, is_vpn=false -> bypass_cidrs)
+    std::set<std::string> vpn_set;
+    std::set<std::string> bypass_set;
+    if (const auto* rt = resp->find("route_table"); rt && rt->is_array()) {
+        for (const auto& entry : rt->as_array()) {
+            if (!entry.is_object()) continue;
+            auto* ip_v = entry.find("ip");
+            auto* mask_v = entry.find("mask");
+            if (!ip_v || !mask_v) continue;
+            auto cidr = ipv4_mask_to_cidr(ip_v->as_string(), mask_v->as_string());
+            if (!cidr) continue;
+            bool is_vpn = entry.find("is_vpn") ? entry.find("is_vpn")->as_bool(true) : true;
+            if (is_vpn) {
+                vpn_set.insert(*cidr);
+            } else {
+                bypass_set.insert(*cidr);
+            }
+        }
+    }
+
+    // Parse game_svr_list (format "ip:port:proto", e.g. "18.185.151.243:9999:2")
+    if (const auto* gsl = resp->find("game_svr_list"); gsl && gsl->is_array()) {
+        for (const auto& entry : gsl->as_array()) {
+            std::string s = entry.as_string();
+            auto c1 = s.find(':');
+            std::string ip_part = (c1 == std::string::npos) ? s : s.substr(0, c1);
+            if (auto cidr = ipv4_mask_to_cidr(ip_part, "255.255.255.255")) {
+                vpn_set.insert(*cidr);
+                if (out.game_ping_ip.empty()) {
+                    out.game_ping_ip = ip_part;
+                    if (c1 != std::string::npos) {
+                        auto c2 = s.find(':', c1 + 1);
+                        std::string pstr = s.substr(c1 + 1, c2 == std::string::npos ? std::string::npos : c2 - c1 - 1);
+                        long pv = std::strtol(pstr.c_str(), nullptr, 10);
+                        if (pv > 0 && pv <= 65535) out.game_ping_port = static_cast<uint16_t>(pv);
+                    }
+                }
+            }
+        }
+    }
+
+    out.vpn_cidrs = coalesce_cidrs(vpn_set);
+    out.bypass_cidrs = coalesce_cidrs(bypass_set);
     return out;
 }
 

@@ -94,6 +94,11 @@ std::string format_ep(EndpointKey ep) {
     return format_ipv4(ep.ipv4_be) + ":" + std::to_string(ntohs(ep.port_be));
 }
 
+void set_bypass_mark(int fd) noexcept {
+    uint32_t mark = proto::build_9240::kSocketBypassMark;
+    (void)::setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof(mark));
+}
+
 struct ByteBuffer {
     std::vector<uint8_t> data;
     std::size_t head = 0;
@@ -423,6 +428,7 @@ private:
         }
         ::setsockopt(relay_udp_fd_.get(), SOL_SOCKET, SO_RCVBUF, &buf_sz, sizeof(buf_sz));
         ::setsockopt(relay_udp_fd_.get(), SOL_SOCKET, SO_SNDBUF, &buf_sz, sizeof(buf_sz));
+        set_bypass_mark(relay_udp_fd_.get());
         sockaddr_in relay_udp_addr{};
         relay_udp_addr.sin_family = AF_INET;
         relay_udp_addr.sin_addr.s_addr = relay_ip_be_;
@@ -555,6 +561,8 @@ private:
             int one = 1;
             ::setsockopt(client_fd.get(), IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
             ::setsockopt(rfd.get(), IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+            set_bypass_mark(client_fd.get());
+            set_bypass_mark(rfd.get());
 
             sockaddr_in raddr{};
             raddr.sin_family = AF_INET;
@@ -892,6 +900,7 @@ private:
             return -1;
         }
         ::setsockopt(fd.get(), SOL_IP, IP_FREEBIND, &one, sizeof(one));
+        set_bypass_mark(fd.get());
 
         sockaddr_in bind_addr{};
         bind_addr.sin_family = AF_INET;
