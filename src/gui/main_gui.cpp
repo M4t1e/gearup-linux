@@ -4,6 +4,7 @@
 #include <QIcon>
 #include <QTimer>
 
+#include <clocale>
 #include <iostream>
 #include <string_view>
 
@@ -16,6 +17,8 @@ int main(int argc, char** argv) {
     }
 
     QApplication app(argc, argv);
+    // Keep C numeric formatting so C-locale parsers never break under comma-decimal locales (e.g. ru_RU.UTF-8).
+    std::setlocale(LC_NUMERIC, "C");
     app.setApplicationName("gearup-linux");
     app.setDesktopFileName("gearup-linux");
     app.setWindowIcon(QIcon::fromTheme("gearup-linux"));

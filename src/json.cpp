@@ -1,5 +1,6 @@
 #include "json.hpp"
 
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -226,19 +227,18 @@ private:
             }
             while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') ++pos_;
         }
-        std::string token(src_.substr(start, pos_ - start));
+        const char* first = src_.data() + start;
+        const char* last = src_.data() + pos_;
         if (!is_float) {
-            char* endptr = nullptr;
-            errno = 0;
-            long long val = std::strtoll(token.c_str(), &endptr, 10);
-            if (errno == 0 && endptr == token.c_str() + token.size()) {
-                return JsonValue(static_cast<int64_t>(val));
+            int64_t val = 0;
+            auto [ptr, ec] = std::from_chars(first, last, val);
+            if (ec == std::errc{} && ptr == last) {
+                return JsonValue(val);
             }
         }
-        char* endptr = nullptr;
-        errno = 0;
-        double d = std::strtod(token.c_str(), &endptr);
-        if (errno != 0 || endptr != token.c_str() + token.size() || !std::isfinite(d)) {
+        double d = 0.0;
+        auto [ptr, ec] = std::from_chars(first, last, d);
+        if (ec != std::errc{} || ptr != last || !std::isfinite(d)) {
             set_err(err, "number out of range");
             return std::nullopt;
         }
@@ -351,8 +351,12 @@ void dump_impl(const JsonValue& v, int indent, int level, std::string& out) {
             out += "null";
         } else {
             char buf[64];
-            std::snprintf(buf, sizeof(buf), "%.15g", d);
-            out += buf;
+            auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), d);
+            if (ec == std::errc{}) {
+                out.append(buf, static_cast<std::size_t>(ptr - buf));
+            } else {
+                out += "null";
+            }
         }
     } else if (v.is_string()) {
         escape_string(v.as_string(), out);
@@ -418,10 +422,9 @@ int64_t JsonValue::as_int(int64_t fallback) const noexcept {
     if (auto* b = std::get_if<bool>(&value_)) return *b ? 1 : 0;
     if (auto* s = std::get_if<std::string>(&value_)) {
         if (s->empty()) return fallback;
-        char* end = nullptr;
-        errno = 0;
-        long long v = std::strtoll(s->c_str(), &end, 10);
-        if (errno == 0 && end == s->c_str() + s->size()) return static_cast<int64_t>(v);
+        int64_t v = 0;
+        auto [ptr, ec] = std::from_chars(s->data(), s->data() + s->size(), v);
+        if (ec == std::errc{} && ptr == s->data() + s->size()) return v;
     }
     return fallback;
 }

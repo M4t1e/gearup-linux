@@ -232,7 +232,7 @@ void MainWindow::setupUi() {
 
     auto* loginCard = new QFrame(loginPage);
     loginCard->setObjectName("card");
-    loginCard->setMaximumWidth(640);
+    loginCard->setMaximumWidth(780);
     auto* lc = new QVBoxLayout(loginCard);
     lc->setContentsMargins(24, 22, 24, 22);
     lc->setSpacing(12);
@@ -268,6 +268,7 @@ void MainWindow::setupUi() {
     auto* statusRow = new QHBoxLayout();
     oauth_status_label_ = new QLabel("", loginCard);
     oauth_status_label_->setObjectName("accentLabel");
+    oauth_status_label_->setWordWrap(true);
     oauth_cancel_btn_ = new QPushButton("Отмена", loginCard);
     oauth_cancel_btn_->setObjectName("secondaryBtn");
     oauth_cancel_btn_->setVisible(false);

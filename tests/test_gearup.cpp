@@ -11,6 +11,8 @@
 
 #include <atomic>
 #include <cassert>
+#include <clocale>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -200,16 +202,33 @@ void test_new_udp_proto() {
 }
 
 void test_json() {
-    auto j = JsonValue::parse(R"({"a":123,"b":"hi\n\"u\"","c":[true,false,null,-5.5],"u":"\u0041"})");
+    auto j = JsonValue::parse(R"({"a":123,"b":"hi\n\"u\"","c":[true,false,null,-5.5,1.0],"u":"\u0041"})");
     CHECK(j.has_value() && j->is_object());
     CHECK(j->find("a")->as_int() == 123);
     CHECK(j->find("b")->as_string() == "hi\n\"u\"");
     CHECK(j->find("u")->as_string() == "A");
-    CHECK(j->find("c")->as_array().size() == 4);
+    CHECK(j->find("c")->as_array().size() == 5);
+    CHECK(std::fabs(j->find("c")->as_array()[4].as_double() - 1.0) < 1e-9);
     auto dumped = j->dump();
     auto reparsed = JsonValue::parse(dumped);
     CHECK(reparsed.has_value() && reparsed->find("a")->as_int() == 123);
     CHECK(!JsonValue::parse("{invalid").has_value());
+
+    // Must remain immune to comma-decimal locales (e.g. Qt6 setting ru_RU.UTF-8).
+    const char* prev_loc = std::setlocale(LC_NUMERIC, nullptr);
+    std::string saved_loc = prev_loc ? prev_loc : "C";
+    if (std::setlocale(LC_NUMERIC, "ru_RU.UTF-8") != nullptr ||
+        std::setlocale(LC_NUMERIC, "de_DE.UTF-8") != nullptr) {
+        auto jl = JsonValue::parse(R"({"first_half":1.0,"neg":-12.75,"sci":1.5e2})");
+        CHECK(jl.has_value());
+        CHECK(std::fabs(jl->find("first_half")->as_double() - 1.0) < 1e-9);
+        CHECK(std::fabs(jl->find("neg")->as_double() - (-12.75)) < 1e-9);
+        CHECK(std::fabs(jl->find("sci")->as_double() - 150.0) < 1e-9);
+        std::string dl = jl->dump();
+        CHECK(dl.find("-12.75") != std::string::npos);
+        CHECK(JsonValue::parse(dl).has_value());
+    }
+    std::setlocale(LC_NUMERIC, saved_loc.c_str());
     std::cout << "[PASS] test_json\n";
 }
 
