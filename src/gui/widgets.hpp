@@ -111,8 +111,8 @@ public:
         cover_ = pix;
         update();
     }
-    void setBoosting(bool active) {
-        boosting_ = active;
+    void setBoostStatus(const QString& status) {
+        boost_status_ = status;
         update();
     }
 signals:
@@ -132,7 +132,7 @@ private:
     QPixmap cover_;
     bool large_;
     bool pinned_;
-    bool boosting_ = false;
+    QString boost_status_;
     QWidget* actions_;
 };
 

@@ -563,6 +563,7 @@ int cmd_boost(int argc, char** argv) {
         else if (a == "--game-name" && i + 1 < argc) game_name = argv[++i];
         else if (a == "--zone-name" && i + 1 < argc) zone_name = argv[++i];
         else if (a == "--server-name" && i + 1 < argc) server_name = argv[++i];
+        else if (a == "--report-activity") tc.report_activity = true;
         else if (a == "--listen-tcp" && i + 1 < argc) { if (!parse_u16(argv[++i], tc.listen_tcp_port)) return 2; }
         else if (a == "--listen-udp" && i + 1 < argc) { if (!parse_u16(argv[++i], tc.listen_udp_port)) return 2; }
         else if (a == "--stats-interval" && i + 1 < argc) {

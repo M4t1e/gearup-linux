@@ -101,6 +101,7 @@ ARGS=(
     --listen-tcp "${TCP_PORT}"
     --listen-udp "${UDP_PORT}"
     --exit-on-stdin-eof
+    --report-activity
 )
 if [[ -n "${SESSION_FILE}" ]]; then
     ARGS+=(--session-file "${SESSION_FILE}")

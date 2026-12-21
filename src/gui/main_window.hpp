@@ -1,12 +1,12 @@
 #pragma once
 
 #include "control_client.hpp"
+#include "game_activity.hpp"
 #include "widgets.hpp"
 #include "steam.hpp"
 
 #include <QMainWindow>
 #include <QThreadPool>
-#include <QElapsedTimer>
 #include <QDialog>
 #include <QProcess>
 #include <QSystemTrayIcon>
@@ -94,6 +94,12 @@ private:
     void showGameSettings();
     void refreshOverlay();
     void showConnectedLayout(bool connected);
+    void checkGameActivity(const QByteArray& flows);
+    void updateGameActivity(const GameActivity& activity);
+    void refreshPlayTime();
+    void updateActivityPanel();
+    void updateGameCards();
+    QString cardStatus() const;
     void resetGameSelection();
     void updateLauncherHint();
     void setupLogin();
@@ -159,6 +165,7 @@ private:
     bool tray_on_close_ = true;
     QLabel* overlay_ = nullptr;
     QHash<QString, QString> launcher_paths_;
+    QHash<QString, QString> game_process_names_;
     QHash<QString, QString> game_regions_;
     SavedSession session_;
     std::vector<GameEntry> all_games_;
@@ -189,7 +196,12 @@ private:
     QTimer ping_timer_;
 
     QDialog* login_ = nullptr;
-    QElapsedTimer elapsed_;
+    uint64_t activity_request_ = 0;
+    int instance_count_ = 0;
+    int64_t played_ms_ = 0;
+    int64_t active_since_ms_ = 0;
+    int64_t last_reply_ms_ = 0;
+    int64_t last_pause_ms_ = 0;
     QPixmap backdrop_;
     QTimer elapsed_timer_;
 
@@ -241,7 +253,10 @@ private:
     QWidget* connected_panel_ = nullptr;
     QLabel* connected_region_ = nullptr;
     QLabel* connected_node_ = nullptr;
-    QGridLayout* launcher_ = nullptr;
+    QWidget* launcher_panel_ = nullptr;
+    QWidget* activity_panel_ = nullptr;
+    QLabel* instance_count_lbl_ = nullptr;
+    QLabel* activity_hint_ = nullptr;
     QPushButton* overlay_btn_ = nullptr;
     QComboBox* mode_combo_ = nullptr;
     QLabel* route_summary_lbl_ = nullptr;

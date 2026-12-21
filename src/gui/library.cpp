@@ -101,7 +101,7 @@ GameCardWidget* MainWindow::createCard(const GameEntry& game, bool large) {
     const auto gid = QString::fromStdString(game.gid);
     bool pinned = std::find(favorite_gids_.begin(), favorite_gids_.end(), game.gid) != favorite_gids_.end();
     auto* card = new GameCardWidget(gid, QString::fromStdString(game.name), imageUrl(game), large, pinned);
-    card->setBoosting(game.gid == selected_gid_ && (boost_active_ || boost_starting_));
+    if (game.gid == selected_gid_) card->setBoostStatus(cardStatus());
     if (!smoke_test_) card->setCoverPixmap(art_cache_->getOrFetch(card->artUrl()));
     connect(card, &QPushButton::clicked, this, [this, gid] { onSelectGameByGid(gid); });
     connect(card, &GameCardWidget::settingsRequested, this, [this, gid] { onSelectGameByGid(gid, false); });

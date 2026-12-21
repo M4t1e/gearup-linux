@@ -1,6 +1,7 @@
 #include "tunnel_daemon.hpp"
 
 #include "crypto.hpp"
+#include "flow_activity.hpp"
 #include "json.hpp"
 #include "proto.hpp"
 
@@ -24,6 +25,7 @@
 #include <iostream>
 #include <list>
 #include <memory>
+#include <sstream>
 #include <unordered_map>
 #include <vector>
 
@@ -140,7 +142,9 @@ struct TcpConn {
     uint16_t channel_id = 0;
     UniqueFd client_fd;
     UniqueFd relay_fd;
+    EndpointKey client{};
     EndpointKey orig_dst{};
+    FlowActivity activity;
     State state = State::ConnectingRelay;
     ByteBuffer to_relay;
     ByteBuffer to_client;
@@ -156,6 +160,8 @@ struct TcpConn {
 struct UdpSession {
     uint16_t channel_id = 0;
     EndpointKey client{};
+    EndpointKey last_server{};
+    FlowActivity activity;
     Clock::time_point last_active = Clock::now();
 };
 
@@ -474,13 +480,27 @@ private:
             std::chrono::duration_cast<std::chrono::seconds>(now - last_stats_).count() >=
                 cfg_.stats_interval_sec) {
             last_stats_ = now;
-            std::cout << "[stats] tcp_active=" << tcp_conns_.size()
-                      << " tcp_total=" << tcp_opened_
-                      << " tcp_tx=" << tcp_tx_bytes_ << "B"
-                      << " tcp_rx=" << tcp_rx_bytes_ << "B"
-                      << " udp_sessions=" << udp_sessions_.size()
-                      << " udp_tx=" << udp_tx_pkts_
-                      << " udp_rx=" << udp_rx_pkts_ << "\n";
+            std::ostringstream stats;
+            stats << "[stats] tcp_active=" << tcp_conns_.size()
+                  << " tcp_total=" << tcp_opened_
+                  << " tcp_tx=" << tcp_tx_bytes_ << "B"
+                  << " tcp_rx=" << tcp_rx_bytes_ << "B"
+                  << " udp_sessions=" << udp_sessions_.size()
+                  << " udp_tx=" << udp_tx_pkts_
+                  << " udp_rx=" << udp_rx_pkts_;
+            if (cfg_.report_activity) {
+                // Resolve process ownership in the unprivileged GUI, off the forwarding path.
+                stats << " flows=";
+                const auto stamp = monotonic_ms();
+                for (const auto& [id, c] : tcp_conns_)
+                    c->activity.write(stats, stamp, 't', c->client.ipv4_be, ntohs(c->client.port_be),
+                                      c->orig_dst.ipv4_be, ntohs(c->orig_dst.port_be));
+                for (const auto& [id, s] : udp_sessions_)
+                    s.activity.write(stats, stamp, 'u', s.client.ipv4_be, ntohs(s.client.port_be),
+                                     s.last_server.ipv4_be, ntohs(s.last_server.port_be));
+            }
+            stats << '\n';
+            std::cout << stats.str();
         }
         return true;
     }
@@ -581,6 +601,7 @@ private:
             conn->channel_id = alloc_tcp_channel();
             conn->client_fd = std::move(client_fd);
             conn->relay_fd = std::move(rfd);
+            conn->client = {peer.sin_addr.s_addr, peer.sin_port};
             conn->orig_dst = orig_dst;
 
             auto hs = build_tcp_connect_handshake(relay_.info().session_id,
@@ -779,6 +800,7 @@ private:
                 ssize_t n = ::send(c.client_fd.get(), c.to_client.read_ptr(), c.to_client.size(), MSG_NOSIGNAL);
                 if (n > 0) {
                     c.to_client.consume(static_cast<std::size_t>(n));
+                    c.activity.delivered(monotonic_ms());
                 } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
                     close_tcp(cid);
                     return;
@@ -802,6 +824,7 @@ private:
                 ssize_t n = ::send(c.client_fd.get(), c.to_client.read_ptr(), c.to_client.size(), MSG_NOSIGNAL);
                 if (n > 0) {
                     c.to_client.consume(static_cast<std::size_t>(n));
+                    c.activity.delivered(monotonic_ms());
                 } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
                     close_tcp(cid);
                     return;
@@ -960,6 +983,10 @@ private:
                                     reinterpret_cast<sockaddr*>(&dst), sizeof(dst));
             if (sent >= 0) {
                 ++udp_rx_pkts_;
+                if (sent > 0) {
+                    sess->last_server = src_ep;
+                    sess->activity.delivered(monotonic_ms());
+                }
             }
         }
     }

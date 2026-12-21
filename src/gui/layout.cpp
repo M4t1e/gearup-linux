@@ -7,6 +7,7 @@
 #include <QDesktopServices>
 #include <QFile>
 #include <QGridLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -530,7 +531,8 @@ void MainWindow::setupBoost() {
     hero_game_title_ = label("", "title");
     hero_game_title_->setWordWrap(true);
     hero_game_title_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    hero_game_sub_ = label("00:00:00");
+    hero_game_sub_ = label("00:00:00", "playTime");
+    hero_game_sub_->setToolTip("Время ускорения игры без ожидания запуска и пауз.");
     hero_status_pill_ = label("", "notice");
     hero_status_pill_->setWordWrap(true);
     for (auto* l : {hero_cover_lbl_, hero_game_title_, hero_game_sub_, hero_status_pill_}) {
@@ -614,10 +616,30 @@ void MainWindow::setupBoost() {
             onRefreshNodes();
     });
 
-    launcher_ = new QGridLayout(panel(right));
-    auto* launch = launcher_;
+    activity_panel_ = panel(right);
+    auto* activity = new QGridLayout(activity_panel_);
+    activity->setContentsMargins(18, 16, 18, 16);
+    activity->setHorizontalSpacing(18);
+    activity->setVerticalSpacing(4);
+    activity->setColumnStretch(1, 1);
+    instance_count_lbl_ = label("0", "instances");
+    instance_count_lbl_->setAlignment(Qt::AlignCenter);
+    instance_count_lbl_->setMinimumSize(72, 66);
+    instance_count_lbl_->setAccessibleName("Инстансы с ускорением");
+    activity_hint_ = label("");
+    activity_hint_->setWordWrap(true);
+    activity->addWidget(instance_count_lbl_, 0, 0, 2, 1);
+    activity->addWidget(label("Инстансы с ускорением", "heading"), 0, 1, Qt::AlignBottom);
+    activity->addWidget(activity_hint_, 1, 1, Qt::AlignTop);
+    activity_panel_->setToolTip(
+        "Считаются процессы игры, получившие данные через GearUP за последние 10 секунд.\n"
+        "Если игра не распознаётся, откройте «Настройки» → «Процесс игры».");
 
-    launch_hint_ = label("После подключения запустите игру здесь или через лаунчер.");
+    launcher_panel_ = panel(right);
+    auto* launch = new QGridLayout(launcher_panel_);
+    launch->setContentsMargins(17, 12, 17, 12);
+    launch->setVerticalSpacing(6);
+    launch_hint_ = label("");
     launch_hint_->setWordWrap(true);
     custom_game_edit_ = new QLineEdit;
     custom_game_edit_->setPlaceholderText("Путь к игре или лаунчеру");
@@ -626,7 +648,9 @@ void MainWindow::setupBoost() {
     copy_steam_btn_ = button("Параметры Steam", "tool");
     copy_steam_btn_->setToolTip("Скопировать параметры запуска Steam");
 
+    launch->addWidget(launch_hint_, 0, 0, 1, 2);
     launch->addWidget(copy_steam_btn_, 0, 2);
+    launch->addWidget(launch_custom_btn_, 1, 2);
     launch->addWidget(custom_game_edit_, 1, 0);
     launch->addWidget(browse_game_btn_, 1, 1);
 
@@ -680,50 +704,30 @@ void MainWindow::setupBoost() {
     overlay_->setTextFormat(Qt::PlainText);
     overlay_->setStyleSheet(
         "background: #0c1731; color: #52dfff; font-size: 14px; font-weight: 600; padding: 7px 12px;");
-    connect(&elapsed_timer_, &QTimer::timeout, this, [this] {
-        const auto seconds = elapsed_.elapsed() / 1000;
-        hero_game_sub_->setText(QString("%1:%2:%3")
-                                    .arg(seconds / 3600, 2, 10, QChar('0'))
-                                    .arg(seconds / 60 % 60, 2, 10, QChar('0'))
-                                    .arg(seconds % 60, 2, 10, QChar('0')));
-        if (overlay_->isVisible()) refreshOverlay();
-    });
+    connect(&elapsed_timer_, &QTimer::timeout, this, &MainWindow::refreshPlayTime);
 }
 
 void MainWindow::showConnectedLayout(bool connected) {
     route_panel_->setVisible(!connected);
     connected_panel_->setVisible(connected);
-    custom_game_edit_->setVisible(!connected);
-    browse_game_btn_->setVisible(!connected);
-    copy_steam_btn_->setVisible(!connected);
+    launcher_panel_->setVisible(!connected);
+    activity_panel_->setVisible(connected);
     overlay_btn_->setVisible(connected);
-    launcher_->removeWidget(launch_hint_);
-    launcher_->removeWidget(launch_custom_btn_);
     if (connected) {
         connected_region_->setText(zone_combo_->currentText());
         connected_node_->setText(node_combo_->currentText());
         connected_node_->setToolTip(node_combo_->toolTip());
-        launcher_->setContentsMargins(18, 22, 18, 22);
-        launcher_->setVerticalSpacing(16);
-        launch_hint_->setAlignment(Qt::AlignCenter);
-        launcher_->addWidget(launch_hint_, 0, 0, 1, 3);
-        launcher_->addWidget(launch_custom_btn_, 1, 0, 1, 3, Qt::AlignCenter);
-        launch_custom_btn_->setMinimumWidth(164);
     } else {
         overlay_btn_->setChecked(false);
-        launcher_->setContentsMargins(17, 12, 17, 12);
-        launcher_->setVerticalSpacing(6);
-        launch_hint_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-        launcher_->addWidget(launch_hint_, 0, 0, 1, 2);
-        launcher_->addWidget(launch_custom_btn_, 1, 2);
-        launch_custom_btn_->setMinimumWidth(0);
     }
 }
 
 void MainWindow::refreshOverlay() {
-    overlay_->setText(
-        QString("GearUP    %1    ·    %2    ·    ↓ %3    ↑ %4")
-            .arg(ping_big_lbl_->text(), hero_game_sub_->text(), metric_rx_val_->text(), metric_tx_val_->text()));
+    const auto status = instance_count_ > 0 ? QString("Ускоряется  ·  Инстансов %1").arg(instance_count_)
+                                            : QString("Подключено  ·  Ожидание игры");
+    overlay_->setText(QString("GearUP    %1    ·    %2    ·    %3    ·    ↓ %4    ↑ %5")
+                          .arg(status, ping_big_lbl_->text(), hero_game_sub_->text(), metric_rx_val_->text(),
+                               metric_tx_val_->text()));
     overlay_->adjustSize();
     const auto area = screen()->availableGeometry();
     overlay_->move(area.right() - overlay_->width() - 16, area.top() + 16);
@@ -751,6 +755,24 @@ void MainWindow::showGameSettings() {
     QMenu menu(this);
     addPreferences(&menu);
     menu.addSeparator();
+    menu.addAction("Процесс игры…", this, [this] {
+        const QString id = QString::fromStdString(selected_gid_);
+        bool ok = false;
+        const auto name = QInputDialog::getText(this, "Процесс игры",
+                                                "Имя файла игры, например GenshinImpact.exe.\n"
+                                                "Оставьте поле пустым для автоматического распознавания.\n"
+                                                "Эта настройка влияет только на счётчик и таймер.",
+                                                QLineEdit::Normal, game_process_names_.value(id), &ok)
+                              .trimmed();
+        if (!ok) return;
+        if (name.isEmpty())
+            game_process_names_.remove(id);
+        else
+            game_process_names_[id] = name;
+        ++activity_request_;
+        saveUiPrefs();
+    });
+    if (boost_active_) menu.addAction("Запустить игру", this, &MainWindow::onLaunchCustomGame);
     menu.addAction("Выбрать файл игры", this, &MainWindow::onBrowseCustomGame);
     menu.addAction("Скопировать параметры Steam", this, &MainWindow::onCopySteamOptions);
     menu.exec(boost_btn_->mapToGlobal(QPoint(0, boost_btn_->height() + 30)));

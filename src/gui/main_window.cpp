@@ -137,7 +137,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
             tray_notified_ = true;
             tray_icon_->showMessage(
                 "GearUP Linux",
-                "Ускорение продолжает работать в трее. Нажмите ПКМ по иконке для остановки или выхода.",
+                "GearUP продолжает работать в трее. Нажмите ПКМ по иконке для остановки или выхода.",
                 QSystemTrayIcon::Information, 3500);
         }
         event->ignore();
@@ -301,6 +301,7 @@ void MainWindow::loadUiPrefs() {
     if (const auto* remember = j->find("remember_region")) remember_region_ = remember->as_bool(true);
     readMap("regions", game_regions_);
     readMap("launchers", launcher_paths_);
+    readMap("game_processes", game_process_names_);
     const auto last = QString::fromStdString(selected_gid_);
     if (!last.isEmpty()) {
         if (!selected_sid_.empty() && !game_regions_.contains(last))
@@ -346,6 +347,7 @@ void MainWindow::saveUiPrefs() const {
     };
     writeMap("regions", game_regions_);
     writeMap("launchers", launcher_paths_);
+    writeMap("game_processes", game_process_names_);
     JsonValue::Array favs;
     for (const auto& g : favorite_gids_) favs.emplace_back(g);
     j["favorites"] = std::move(favs);
@@ -752,7 +754,7 @@ void MainWindow::onSelectGameByGid(const QString& gid, bool auto_boost) {
         if (gid.toStdString() != selected_gid_) {
             hero_status_pill_->setText("Сначала отключите текущую игру");
             QTimer::singleShot(3200, this, [this] {
-                if (boost_active_ && !stopping_) hero_status_pill_->setText("Ускорение активно");
+                if (boost_active_ && !stopping_) updateActivityPanel();
             });
         }
         return;
@@ -1109,6 +1111,102 @@ void MainWindow::onPingTimerTick() {
     });
 }
 
+void MainWindow::checkGameActivity(const QByteArray& flows) {
+    if (!boost_active_ || stopping_ || shutting_down_) return;
+    const auto request = ++activity_request_;
+    if (flows.isEmpty()) {
+        updateGameActivity({});
+        return;
+    }
+    const auto* game = findGameByGid(selected_gid_);
+    const GameIdentity identity{QString::fromStdString(selected_game_name_),
+                                game ? QString::fromStdString(game->search_string) : QString(),
+                                game_process_names_.value(QString::fromStdString(selected_gid_))};
+    // Only the GUI user's sockets and processes are visible to this worker.
+    workers_.start([this, request, identity, flows] {
+        const auto activity = detectGameActivity(identity, flows);
+        QMetaObject::invokeMethod(
+            this,
+            [this, request, activity] {
+                if (request == activity_request_ && boost_active_ && !stopping_ && !shutting_down_)
+                    updateGameActivity(activity);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void MainWindow::updateGameActivity(const GameActivity& activity) {
+    const auto now = monotonic_ms();
+    const bool playing = activity.instances > 0;
+    if (playing) {
+        last_reply_ms_ = activity.last_ms;
+        if (!instance_count_) {
+            active_since_ms_ = std::max(activity.first_ms, last_pause_ms_);
+            elapsed_timer_.start(500);
+        }
+    } else if (instance_count_) {
+        last_pause_ms_ = std::min(now, last_reply_ms_ + FlowActivity::idle_ms);
+        played_ms_ += std::max<int64_t>(0, last_pause_ms_ - active_since_ms_);
+        active_since_ms_ = 0;
+        elapsed_timer_.stop();
+    }
+    if (instance_count_ != activity.instances) {
+        instance_count_ = activity.instances;
+        appendLog(QString("[boost] Инстансов в ускорении: %1").arg(instance_count_));
+        updateActivityPanel();
+        updateGameCards();
+        updateTrayState();
+    }
+    refreshPlayTime();
+}
+
+void MainWindow::refreshPlayTime() {
+    const auto now = monotonic_ms();
+    if (instance_count_ && now - last_reply_ms_ >= FlowActivity::idle_ms) {
+        updateGameActivity({});
+        return;
+    }
+    const auto seconds = (played_ms_ + (instance_count_ ? now - active_since_ms_ : 0)) / 1000;
+    hero_game_sub_->setText(QString("%1:%2:%3")
+                                .arg(seconds / 3600, 2, 10, QChar('0'))
+                                .arg(seconds / 60 % 60, 2, 10, QChar('0'))
+                                .arg(seconds % 60, 2, 10, QChar('0')));
+    if (overlay_->isVisible()) refreshOverlay();
+}
+
+void MainWindow::updateActivityPanel() {
+    const bool playing = instance_count_ > 0;
+    for (auto* label : {instance_count_lbl_, hero_status_pill_}) {
+        label->setProperty("playing", playing);
+        label->style()->unpolish(label);
+        label->style()->polish(label);
+    }
+    ping_graph_->setBoostActive(playing);
+    instance_count_lbl_->setText(QString::number(instance_count_));
+    if (!boost_active_ || stopping_) return;
+    hero_status_pill_->setText(playing ? "Игра ускоряется" : "Подключено");
+    if (playing)
+        activity_hint_->setText("Игра получает ответы от сервера через GearUP.");
+    else if (played_ms_)
+        activity_hint_->setText("Игровой трафик прекратился. Таймер на паузе.");
+    else if (currentRoutingModeKey() == "cgroup")
+        activity_hint_->setText("Ждём ответ сервера. Запустите игру через gearup-run.");
+    else
+        activity_hint_->setText("Ждём трафик игры. Таймер запустится с первым ответом сервера.");
+}
+
+QString MainWindow::cardStatus() const {
+    if (boost_starting_) return "Подключение";
+    if (!boost_active_) return {};
+    return instance_count_ ? "Ускоряется" : "Подключено";
+}
+
+void MainWindow::updateGameCards() {
+    for (auto* cards : {&my_game_cards_, &catalog_cards_})
+        for (auto* card : *cards)
+            card->setBoostStatus(card->gid().toStdString() == selected_gid_ ? cardStatus() : QString());
+}
+
 void MainWindow::setBoostUiState(const QString& statusText, bool active, bool busy) {
     boost_active_ = active;
     boost_starting_ = busy;
@@ -1118,23 +1216,19 @@ void MainWindow::setBoostUiState(const QString& statusText, bool active, bool bu
     boost_btn_->setEnabled(active || busy || currentSelectedNode());
     boost_btn_->style()->unpolish(boost_btn_);
     boost_btn_->style()->polish(boost_btn_);
-    ping_graph_->setBoostActive(active);
+    ++activity_request_;
+    instance_count_ = 0;
+    played_ms_ = active_since_ms_ = last_reply_ms_ = last_pause_ms_ = 0;
+    elapsed_timer_.stop();
+    hero_game_sub_->setText("00:00:00");
     showConnectedLayout(active);
-    if (active) {
-        elapsed_.start();
-        elapsed_timer_.start(1000);
-    } else {
-        elapsed_timer_.stop();
-        hero_game_sub_->setText("00:00:00");
-        overlay_->hide();
-    }
+    updateActivityPanel();
+    if (!active) overlay_->hide();
     updateLauncherHint();
     for (QWidget* w : QList<QWidget*>{mode_combo_, zone_combo_, node_combo_, node_filter_edit_,
                                       refresh_nodes_btn_, probe_ping_btn_})
         w->setEnabled(!active && !busy);
-    for (auto* cards : {&my_game_cards_, &catalog_cards_})
-        for (auto* card : *cards)
-            card->setBoosting((active || busy) && card->gid().toStdString() == selected_gid_);
+    updateGameCards();
     updateTrayState();
 }
 
@@ -1142,8 +1236,10 @@ void MainWindow::updateTrayState() {
     if (!tray_icon_) return;
     if (tray_stop_action_) tray_stop_action_->setEnabled(boost_active_ || boost_starting_);
     if (boost_active_) {
+        const auto status = instance_count_ ? QString("Игра ускоряется  •  Инстансов %1").arg(instance_count_)
+                                            : QString("Подключено  •  Ожидание игры");
         tray_icon_->setToolTip(
-            QString("GearUP Linux — %1 • Ускорение активно").arg(QString::fromStdString(selected_game_name_)));
+            QString("GearUP Linux — %1 • %2").arg(QString::fromStdString(selected_game_name_), status));
     } else if (boost_starting_) {
         tray_icon_->setToolTip("GearUP Linux — Подключение...");
     } else {
@@ -1312,8 +1408,8 @@ void MainWindow::feedBoostOutput(const QByteArray& data) {
 
 void MainWindow::readBoostLine(const QString& line) {
     if (line.startsWith("[boost-ready]")) {
-        if (!stopping_) {
-            setBoostUiState("Ускорение активно", true, false);
+        if (!stopping_ && !boost_active_) {
+            setBoostUiState("Подключено", true, false);
             appendLog("[boost] Туннель подключён.");
         }
         return;
@@ -1344,8 +1440,11 @@ void MainWindow::readBoostLine(const QString& line) {
         metric_rx_val_->setText(formatRate(rxRate));
         metric_tx_val_->setToolTip(formatBytes(txB));
         metric_rx_val_->setToolTip(formatBytes(rxB));
+        const auto suffix = line.mid(m.capturedEnd());
+        checkGameActivity(suffix.startsWith(" flows=") ? suffix.mid(7).toLatin1() : QByteArray());
         return;
     }
+    if (line.startsWith("[stats]")) return;
     QString redacted = line;
     redacted.replace(QRegularExpression("session_id=\\S+"), "session_id=…");
     appendLog(redacted);
@@ -1402,8 +1501,7 @@ void MainWindow::updateLauncherHint() {
     else if (steam)
         launch_hint_->setText("Игра установлена в Steam. Запуск через Steam.");
     else
-        launch_hint_->setText(boost_active_ ? "GearUP подключён. Можно запускать игру."
-                                            : "После подключения запустите игру здесь или через лаунчер.");
+        launch_hint_->setText("Игру можно запустить здесь или через свой лаунчер.");
 }
 
 void MainWindow::onLaunchCustomGame() {

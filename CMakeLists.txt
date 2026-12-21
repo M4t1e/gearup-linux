@@ -35,6 +35,7 @@ if(BUILD_GUI)
         set(CMAKE_AUTOMOC ON)
         set(CMAKE_AUTORCC ON)
         add_library(gearup_ui STATIC
+            src/gui/game_activity.cpp
             src/gui/steam.cpp
             src/gui/layout.cpp
             src/gui/library.cpp

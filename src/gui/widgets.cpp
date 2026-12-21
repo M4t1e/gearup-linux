@@ -556,7 +556,7 @@ void GameCardWidget::paintEvent(QPaintEvent*) {
     } else {
         drawCover(p, r, cover_);
     }
-    if (hover || boosting_) {
+    if (hover || !boost_status_.isEmpty()) {
         QLinearGradient shade(r.topLeft(), r.bottomLeft());
         shade.setColorAt(0, QColor(0, 6, 16, 130));
         shade.setColorAt(.3, Qt::transparent);
@@ -565,7 +565,8 @@ void GameCardWidget::paintEvent(QPaintEvent*) {
         p.fillRect(r, shade);
         setFontSize(p, large_ ? 19 : 14, true);
         p.setPen(Qt::white);
-        const QString label = boosting_ ? "Активно" : "Ускорить";
+        const QString label = boost_status_.isEmpty() ? "Ускорить" : boost_status_;
+        if (p.fontMetrics().horizontalAdvance(label) + 30 > width()) setFontSize(p, 12, true);
         const int x = (width() - p.fontMetrics().horizontalAdvance(label) - 26) / 2;
         const int y = int(r.bottom()) - (large_ ? 38 : 22);
         p.drawText(QRect(x, y - 16, width() - x, 32), Qt::AlignLeft | Qt::AlignVCenter, label);
@@ -575,7 +576,7 @@ void GameCardWidget::paintEvent(QPaintEvent*) {
     }
     p.restore();
     p.setBrush(Qt::NoBrush);
-    p.setPen(hover || boosting_ ? QPen(QColor("#00d7ff"), 2) : QPen(QColor(97, 146, 213, 66), 1));
+    p.setPen(hover || !boost_status_.isEmpty() ? QPen(QColor("#00d7ff"), 2) : QPen(QColor(97, 146, 213, 66), 1));
     p.drawRoundedRect(r, 6, 6);
     setFontSize(p, large_ ? 15 : 13);
     p.setPen(hover ? Qt::white : QColor("#c4cce0"));

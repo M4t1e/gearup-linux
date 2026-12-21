@@ -20,6 +20,7 @@ struct TunnelConfig {
     std::size_t max_udp_sessions = 2048;
     uint32_t stats_interval_sec = 15;
     bool exit_on_stdin_eof = false;
+    bool report_activity = false;
     bool verbose = false;
 };
 

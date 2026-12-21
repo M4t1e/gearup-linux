@@ -10,6 +10,14 @@
 #include <QStackedWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QUdpSocket>
+
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <iostream>
+#include <sstream>
 
 namespace gearup::gui {
 
@@ -195,6 +203,142 @@ private slots:
         QVERIFY(!w.boost_btn_->isEnabled());
     }
 
+    void replyWindow() {
+        FlowActivity flow;
+        const auto now = monotonic_ms();
+        std::ostringstream out;
+        flow.write(out, now, 'u', 1, 123, 2, 456);
+        QVERIFY(out.str().empty());
+        flow.delivered(now);
+        flow.delivered(now + 4000);
+        QCOMPARE(flow.first_ms, now);
+        QVERIFY(flow.recent(now + 4000 + FlowActivity::idle_ms - 1));
+        QVERIFY(!flow.recent(now + 4000 + FlowActivity::idle_ms));
+        flow.delivered(now + 4000 + FlowActivity::idle_ms);
+        QCOMPARE(flow.first_ms, flow.last_ms);
+    }
+
+    void wineSocketOwnership() {
+        QTemporaryDir proc;
+        QVERIFY(proc.isValid());
+        auto write = [&proc](const QString& name, const QByteArray& bytes) {
+            QFile file(proc.filePath(name));
+            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+        };
+        // Wine keeps a duplicate fd in wineserver. The game name is truncated
+        // in comm, but argv[0] has the actual executable in the Wine prefix.
+        QVERIFY(QDir().mkpath(proc.filePath("net")));
+        for (const auto& pid : {"17", "19"}) {
+            auto dir = QString::fromLatin1(pid);
+            QVERIFY(QDir().mkpath(proc.filePath(dir + "/fd")));
+            QVERIFY(::symlink("socket:[5678]", QFile::encodeName(proc.filePath(dir + "/fd/8"))) == 0);
+        }
+        QVERIFY(write("17/comm", "GenshinImpact.e\n"));
+        QVERIFY(write("17/cmdline", R"(Z:\Games\Genshin Impact\GenshinImpact.exe)"));
+        QVERIFY(write("19/comm", "wineserver\n"));
+        const auto uid = QByteArray::number(getuid());
+        QVERIFY(write("net/udp6",
+                      "1: 0000000000000000FFFF00000100007F:8181 "
+                      "0000000000000000FFFF0000010000C0:5655 01 0:0 0:0 0 " +
+                          uid + " 0 5678\n"));
+        const auto now = monotonic_ms();
+        std::ostringstream report;
+        FlowActivity{now, now}.write(report, now, 'u', 0x0100007F, 0x8181, 0x010000C0, 0x5655);
+        const auto flows = QByteArray::fromStdString(report.str());
+        const GameIdentity game{"Genshin Impact", "wineserver;HoYoPlay;genshin", {}};
+        QCOMPARE(detectGameActivity(game, flows, proc.path()).instances, 1);
+        QCOMPARE(detectGameActivity({"Other title", {}, "GenshinImpact.exe"}, flows, proc.path()).instances, 1);
+        QCOMPARE(detectGameActivity({"Genshin Impact", {}, "Other.exe"}, flows, proc.path()).instances, 0);
+        QVERIFY(write("17/comm", "HoYoPlay.exe\n"));
+        QCOMPARE(detectGameActivity(game, flows, proc.path()).instances, 0);
+    }
+
+    void liveInstanceTracking() {
+        // Two real processes, each holding TCP and UDP sockets. Only the relay
+        // reports are synthetic. All connections stay on loopback.
+        QProcess first, second;
+        for (auto* process : {&first, &second}) {
+            process->start(QCoreApplication::applicationFilePath(), {"--instance-fixture"});
+            QVERIFY(process->waitForReadyRead(5000));
+        }
+        const auto a = first.readLine().trimmed().split(' ');
+        const auto b = second.readLine().trimmed().split(' ');
+        QCOMPARE(a.size(), 3);
+        QCOMPARE(b.size(), 3);
+        const auto now = monotonic_ms();
+        const auto report = [&](char protocol, uint16_t port, uint16_t remote) {
+            std::ostringstream out;
+            FlowActivity{now - 3600, now}.write(out, now, protocol, htonl(INADDR_LOOPBACK), port,
+                                                htonl(INADDR_LOOPBACK), remote);
+            return QByteArray::fromStdString(out.str());
+        };
+        const auto tcp = report('t', a[0].toUShort(), a[1].toUShort());
+        const auto udp = report('u', a[2].toUShort(), 22101);
+        const auto other = report('u', b[2].toUShort(), 22101);
+        const auto title = QFileInfo(QCoreApplication::applicationFilePath()).fileName();
+        const GameIdentity selected{title, {}, {}};
+        QCOMPARE(detectGameActivity(selected, tcp).instances, 1);
+        QCOMPARE(detectGameActivity(selected, udp).instances, 1);
+        QCOMPARE(detectGameActivity(selected, tcp + udp).instances, 1);
+        QCOMPARE(detectGameActivity(selected, tcp + udp + other).instances, 2);
+        QCOMPARE(detectGameActivity(selected, report('t', a[0].toUShort(), 1)).instances, 0);
+        QCOMPARE(detectGameActivity({"Other Game", {}, {}}, tcp + udp + other).instances, 0);
+
+        MainWindow w(true);
+        w.selected_game_name_ = title.toStdString();
+        w.readBoostLine("[boost-ready] session_id=example");
+        w.overlay_btn_->click();
+        const QByteArray stats(
+            "[stats] tcp_active=6 tcp_total=22 tcp_tx=50B tcp_rx=900B udp_sessions=3 "
+            "udp_tx=10 udp_rx=11 flows=");
+        w.feedBoostOutput(stats + "\n");
+        QCOMPARE(w.hero_status_pill_->text(), QString("Подключено"));
+        QCOMPARE(w.instance_count_lbl_->text(), QString("0"));
+        QVERIFY(!w.elapsed_timer_.isActive());
+        QCOMPARE(w.hero_game_sub_->text(), QString("00:00:00"));
+        QVERIFY(w.launcher_panel_->isHidden());
+        QVERIFY(!w.activity_panel_->isHidden());
+
+        w.feedBoostOutput(stats + tcp + udp + other + "\n");
+        QTRY_COMPARE(w.instance_count_, 2);
+        QCOMPARE(w.hero_status_pill_->text(), QString("Игра ускоряется"));
+        QVERIFY(w.overlay_->text().contains("Инстансов 2"));
+        QVERIFY(w.elapsed_timer_.isActive());
+        QCOMPARE(w.active_since_ms_, now - 3600);
+        QVERIFY(w.hero_game_sub_->text() != "00:00:00");
+        QVERIFY(!w.log_view_->toPlainText().contains("flows="));
+
+        second.closeWriteChannel();
+        QVERIFY(second.waitForFinished(3000));
+        w.feedBoostOutput(stats + tcp + udp + other + "\n");
+        QTRY_COMPARE(w.instance_count_, 1);
+        QCOMPARE(w.active_since_ms_, now - 3600);
+        w.feedBoostOutput(stats + "\n");
+        QCOMPARE(w.instance_count_, 0);
+        QVERIFY(!w.elapsed_timer_.isActive());
+        QVERIFY(w.played_ms_ >= 3600);
+        QCOMPARE(w.hero_status_pill_->text(), QString("Подключено"));
+        const auto paused = w.played_ms_;
+        w.feedBoostOutput(stats + tcp + "\n");
+        QTRY_COMPARE(w.instance_count_, 1);
+        QCOMPARE(w.played_ms_, paused);
+        QVERIFY(w.active_since_ms_ >= w.last_pause_ms_);
+        w.last_reply_ms_ = monotonic_ms() - FlowActivity::idle_ms;
+        w.refreshPlayTime();
+        QCOMPARE(w.instance_count_, 0);
+        QVERIFY(!w.elapsed_timer_.isActive());
+        w.feedBoostOutput(stats + tcp + "\n");
+        w.onBoostFinished(0, QProcess::NormalExit);
+        w.workers_.waitForDone();
+        QApplication::processEvents();
+        QCOMPARE(w.instance_count_, 0);
+        QCOMPARE(w.hero_game_sub_->text(), QString("00:00:00"));
+        QVERIFY(!w.overlay_->isVisible());
+        QVERIFY(!w.launcher_panel_->isHidden());
+        first.closeWriteChannel();
+        QVERIFY(first.waitForFinished(3000));
+    }
+
     void processLifecycle() {
         MainWindow w(true);
         setAccount(w);
@@ -240,12 +384,14 @@ test "$command" = STOP)";
         setAccount(w);
         w.onSelectGameByGid(w.my_game_cards_.front()->gid());
         QVERIFY(!w.pending_auto_boost_);
+        w.game_process_names_["game"] = "Example.exe";
         w.smoke_test_ = false;
         w.saveUiPrefs();
         w.smoke_test_ = true;
         MainWindow other(true);
         other.loadUiPrefs();
         QVERIFY(!other.quick_boost_);
+        QCOMPARE(other.game_process_names_["game"], QString("Example.exe"));
         QCOMPARE(other.launcher_paths_["game"], QString("/game path"));
         QCOMPARE(other.game_regions_["game"], QString("eu"));
     }
@@ -292,5 +438,20 @@ test "$command" = STOP)";
 
 }  // namespace gearup::gui
 
-QTEST_MAIN(gearup::gui::GuiTest)
+int main(int argc, char** argv) {
+    QApplication app(argc, argv);
+    if (app.arguments().contains("--instance-fixture")) {
+        QTcpServer server;
+        QTcpSocket client;
+        QUdpSocket udp;
+        if (!server.listen(QHostAddress::LocalHost) || !udp.bind(QHostAddress::AnyIPv4, 0)) return 1;
+        client.connectToHost(QHostAddress::LocalHost, server.serverPort());
+        if (!client.waitForConnected(3000)) return 2;
+        std::cout << client.localPort() << ' ' << server.serverPort() << ' ' << udp.localPort() << std::endl;
+        std::cin.get();
+        return 0;
+    }
+    gearup::gui::GuiTest test;
+    return QTest::qExec(&test, argc, argv);
+}
 #include "test_gui.moc"
