@@ -53,14 +53,17 @@ void print_usage(const char* argv0) {
         << "  zones --gid <id>          List zones/servers for a game via cmd=95540 (requires login)\n"
         << "  nodes --gid <g> --sid <s> List relay nodes via cmd=95541 (requires login)\n"
         << "  boost --gid <g> --sid <s> Connect relay and start Linux TPROXY daemon (needs CAP_NET_ADMIN / sudo)\n"
-        << "        [--node-index N] [--node-ip IP --node-port P --node-udp-port U --node-pass PW]\n"
-        << "        [--listen-tcp 19800] [--listen-udp 19801] [--verbose]\n"
+        << "        [--session-file PATH] [--node-index N] [--node-ip IP --node-port P --node-udp-port U --node-pass PW]\n"
+        << "        [--listen-tcp 19800] [--listen-udp 19801] [--exit-on-stdin-eof] [--verbose]\n"
         << "  relay --server-ip IP --server-port P --user U --pass PW [--udp-port U]\n"
-        << "        [--gid G] [--sid S] [--listen-tcp 19800] [--listen-udp 19801] [--verbose]\n"
+        << "        [--gid G] [--sid S] [--listen-tcp 19800] [--listen-udp 19801] [--exit-on-stdin-eof] [--verbose]\n"
         << "  raw-rpc --cmd N --body JSON [--auth]  Send raw Control Plane JSON RPC (diagnostic)\n";
 }
 
-bool ensure_authenticated_control(ControlClient& ctrl, SavedSession& session, std::string* err) {
+bool ensure_authenticated_control(ControlClient& ctrl,
+                                  SavedSession& session,
+                                  const std::string& session_path,
+                                  std::string* err) {
     if (!ctrl.connect_and_handshake(proto::build_9240::kControlHost, proto::build_9240::kControlPort, 10, err)) {
         return false;
     }
@@ -76,13 +79,14 @@ bool ensure_authenticated_control(ControlClient& ctrl, SavedSession& session, st
         return false;
     }
 
-    // Refresh any updated fields returned by server
     if (auto* v = auth_resp->find("token"); v && !v->as_string().empty()) session.token = v->as_string();
     if (auto* v = auth_resp->find("password"); v && !v->as_string().empty()) session.password = v->as_string();
     if (auto* v = auth_resp->find("vip")) session.vip = v->as_int(session.vip);
     if (auto* v = auth_resp->find("expire_time")) session.expire_time = v->as_int(session.expire_time);
     if (auto* v = auth_resp->find("nickname"); v && !v->as_string().empty()) session.nickname = v->as_string();
-    session.save();
+    if (session_path == SavedSession::default_path()) {
+        session.save(session_path);
+    }
     return true;
 }
 
@@ -299,10 +303,11 @@ int cmd_games(int argc, char** argv) {
         }
     }
 
-    SavedSession session = SavedSession::load_or_init();
+    std::string spath = SavedSession::default_path();
+    SavedSession session = SavedSession::load_or_init(spath);
     ControlClient ctrl;
     std::string err;
-    if (!ensure_authenticated_control(ctrl, session, &err)) {
+    if (!ensure_authenticated_control(ctrl, session, spath, &err)) {
         std::cerr << "[games] " << err << "\n";
         return 1;
     }
@@ -339,10 +344,11 @@ int cmd_zones(int argc, char** argv) {
         return 2;
     }
 
-    SavedSession session = SavedSession::load_or_init();
+    std::string spath = SavedSession::default_path();
+    SavedSession session = SavedSession::load_or_init(spath);
     ControlClient ctrl;
     std::string err;
-    if (!ensure_authenticated_control(ctrl, session, &err)) {
+    if (!ensure_authenticated_control(ctrl, session, spath, &err)) {
         std::cerr << "[zones] " << err << "\n";
         return 1;
     }
@@ -375,10 +381,11 @@ int cmd_nodes(int argc, char** argv) {
         return 2;
     }
 
-    SavedSession session = SavedSession::load_or_init();
+    std::string spath = SavedSession::default_path();
+    SavedSession session = SavedSession::load_or_init(spath);
     ControlClient ctrl;
     std::string err;
-    if (!ensure_authenticated_control(ctrl, session, &err)) {
+    if (!ensure_authenticated_control(ctrl, session, spath, &err)) {
         std::cerr << "[nodes] " << err << "\n";
         return 1;
     }
@@ -418,6 +425,7 @@ int cmd_relay(int argc, char** argv) {
         else if (a == "--sid" && i + 1 < argc) lp.server_id = argv[++i];
         else if (a == "--listen-tcp" && i + 1 < argc) { if (!parse_u16(argv[++i], tc.listen_tcp_port)) return 2; }
         else if (a == "--listen-udp" && i + 1 < argc) { if (!parse_u16(argv[++i], tc.listen_udp_port)) return 2; }
+        else if (a == "--exit-on-stdin-eof") tc.exit_on_stdin_eof = true;
         else if (a == "--verbose") tc.verbose = true;
     }
     if (lp.server_ip.empty() || lp.server_port == 0) {
@@ -443,6 +451,7 @@ int cmd_relay(int argc, char** argv) {
 int cmd_boost(int argc, char** argv) {
     std::string gid;
     std::string sid;
+    std::string session_file = SavedSession::default_path();
     std::size_t node_idx = 0;
     std::string manual_ip;
     uint16_t manual_port = 0;
@@ -454,6 +463,7 @@ int cmd_boost(int argc, char** argv) {
         std::string_view a = argv[i];
         if (a == "--gid" && i + 1 < argc) gid = argv[++i];
         else if (a == "--sid" && i + 1 < argc) sid = argv[++i];
+        else if (a == "--session-file" && i + 1 < argc) session_file = argv[++i];
         else if (a == "--node-index" && i + 1 < argc) node_idx = static_cast<std::size_t>(std::strtoull(argv[++i], nullptr, 10));
         else if (a == "--node-ip" && i + 1 < argc) manual_ip = argv[++i];
         else if (a == "--node-port" && i + 1 < argc) { if (!parse_u16(argv[++i], manual_port)) return 2; }
@@ -461,6 +471,7 @@ int cmd_boost(int argc, char** argv) {
         else if (a == "--node-pass" && i + 1 < argc) manual_pass = argv[++i];
         else if (a == "--listen-tcp" && i + 1 < argc) { if (!parse_u16(argv[++i], tc.listen_tcp_port)) return 2; }
         else if (a == "--listen-udp" && i + 1 < argc) { if (!parse_u16(argv[++i], tc.listen_udp_port)) return 2; }
+        else if (a == "--exit-on-stdin-eof") tc.exit_on_stdin_eof = true;
         else if (a == "--verbose") tc.verbose = true;
     }
 
@@ -469,10 +480,10 @@ int cmd_boost(int argc, char** argv) {
         return 2;
     }
 
-    SavedSession session = SavedSession::load_or_init();
+    SavedSession session = SavedSession::load_or_init(session_file);
     ControlClient ctrl;
     std::string err;
-    if (!ensure_authenticated_control(ctrl, session, &err)) {
+    if (!ensure_authenticated_control(ctrl, session, session_file, &err)) {
         std::cerr << "[boost] " << err << "\n";
         return 1;
     }
@@ -559,11 +570,12 @@ int cmd_raw_rpc(int argc, char** argv) {
         return 2;
     }
 
-    SavedSession session = SavedSession::load_or_init();
+    std::string spath = SavedSession::default_path();
+    SavedSession session = SavedSession::load_or_init(spath);
     ControlClient ctrl;
     std::string err;
     if (do_auth) {
-        if (!ensure_authenticated_control(ctrl, session, &err)) {
+        if (!ensure_authenticated_control(ctrl, session, spath, &err)) {
             std::cerr << "[raw-rpc] " << err << "\n";
             return 1;
         }

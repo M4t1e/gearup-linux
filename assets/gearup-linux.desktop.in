@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=GearUP Linux
+GenericName=Game Network Accelerator
+Comment=Native Linux client for GearUP Booster PC
+Exec=@BIN_DIR@/gearup-linux-gui
+Icon=gearup-linux
+Terminal=false
+Categories=Game;Network;
+Keywords=gearup;booster;ping;genshin;gaming;vpn;
+StartupWMClass=gearup-linux

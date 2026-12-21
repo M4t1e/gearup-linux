@@ -1,9 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
-project(gearup-linux VERSION 0.1.0 LANGUAGES CXX)
+project(gearup-linux VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(BUILD_GUI "Build native Qt6 desktop GUI (gearup-linux-gui)" ON)
 
 find_package(OpenSSL REQUIRED)
 find_package(ZLIB REQUIRED)
@@ -27,8 +29,30 @@ add_executable(gearup-linux src/main.cpp)
 target_link_libraries(gearup-linux PRIVATE gearup_core)
 target_compile_options(gearup-linux PRIVATE -Wall -Wextra -Wpedantic)
 
+if(BUILD_GUI)
+    find_package(Qt6 COMPONENTS Widgets QUIET)
+    if(Qt6Widgets_FOUND)
+        set(CMAKE_AUTOMOC ON)
+        add_executable(gearup-linux-gui
+            src/gui/main_gui.cpp
+            src/gui/main_window.cpp
+            src/gui/main_window.hpp
+        )
+        target_link_libraries(gearup-linux-gui PRIVATE gearup_core Qt6::Widgets)
+        target_compile_options(gearup-linux-gui PRIVATE -Wall -Wextra -Wpedantic)
+        message(STATUS "Qt6 Widgets found: building gearup-linux-gui")
+    else()
+        message(WARNING "Qt6::Widgets not found: skipping gearup-linux-gui (CLI gearup-linux will still be built)")
+    endif()
+endif()
+
 enable_testing()
 add_executable(gearup_tests tests/test_gearup.cpp)
 target_link_libraries(gearup_tests PRIVATE gearup_core)
 target_compile_options(gearup_tests PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME gearup_unit_and_relay_tests COMMAND gearup_tests)
+
+if(TARGET gearup-linux-gui)
+    add_test(NAME gearup_gui_offscreen_smoke COMMAND gearup-linux-gui --smoke-test)
+    set_tests_properties(gearup_gui_offscreen_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()

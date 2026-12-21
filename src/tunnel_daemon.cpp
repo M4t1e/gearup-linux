@@ -188,6 +188,9 @@ public:
                   << " session_id=" << relay_.info().session_id
                   << " udp_xor=" << (relay_.info().udp_encrypt_on ? "on" : "off")
                   << " tcp_xor=" << (relay_.info().tcp_encrypt_on ? "on" : "off") << "\n";
+        std::cout << "[boost-ready] session_id=" << relay_.info().session_id
+                  << " relay=" << cfg_.relay_ip << ":" << cfg_.relay_tcp_port
+                  << " udp=" << cfg_.relay_udp_port << "\n";
 
         std::array<epoll_event, kMaxEpollEvents> evs{};
         bool running = true;
@@ -208,6 +211,29 @@ public:
                         std::cout << "[gearup-linux] caught signal " << si.ssi_signo << ", shutting down.\n";
                         running = false;
                         break;
+                    }
+                } else if (stdin_watched_ && fd == STDIN_FILENO) {
+                    if (mask & (EPOLLHUP | EPOLLERR)) {
+                        std::cout << "[gearup-linux] stdin closed (EOF), shutting down.\n";
+                        running = false;
+                        break;
+                    }
+                    char sbuf[128];
+                    ssize_t sn = ::read(STDIN_FILENO, sbuf, sizeof(sbuf));
+                    if (sn <= 0) {
+                        if (sn == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+                            std::cout << "[gearup-linux] stdin EOF received, shutting down.\n";
+                            running = false;
+                            break;
+                        }
+                    } else {
+                        std::string_view sv(sbuf, static_cast<std::size_t>(sn));
+                        if (sv.find("STOP") != std::string_view::npos ||
+                            sv.find("QUIT") != std::string_view::npos) {
+                            std::cout << "[gearup-linux] STOP command received on stdin, shutting down.\n";
+                            running = false;
+                            break;
+                        }
                     }
                 } else if (fd == timer_fd_.get()) {
                     uint64_t ticks = 0;
@@ -250,6 +276,7 @@ private:
     UniqueFd tcp_listen_fd_;
     UniqueFd udp_listen_fd_;
     UniqueFd relay_udp_fd_;
+    bool stdin_watched_ = false;
 
     uint64_t next_tcp_id_ = 1;
     uint16_t next_tcp_channel_ = 1;
@@ -309,6 +336,16 @@ private:
         if (!signal_fd_ || !epoll_add(signal_fd_.get(), EPOLLIN)) {
             std::perror("signalfd");
             return false;
+        }
+
+        if (cfg_.exit_on_stdin_eof) {
+            int sflags = ::fcntl(STDIN_FILENO, F_GETFL, 0);
+            if (sflags >= 0) {
+                ::fcntl(STDIN_FILENO, F_SETFL, sflags | O_NONBLOCK);
+            }
+            if (epoll_add(STDIN_FILENO, EPOLLIN | EPOLLHUP | EPOLLERR)) {
+                stdin_watched_ = true;
+            }
         }
 
         timer_fd_.reset(::timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC));
