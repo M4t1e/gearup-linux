@@ -12,9 +12,9 @@ This document records the wire protocols recovered from the official GearUP Boos
 | RSA-512 -> 16-byte Stateful RC4 handshake (`cmd=1`) & heartbeat (`cmd=2`) | Verified (`0x56c240`, `0x6b081d`, `0x572938`) | Live verified (16-byte RC4 keys + echoed `cmd=2`) |
 | `cmd=95537` (`AuthInit`), `95539` (`GetGameList`), `95540` (`GetGameZones`), `95541` (`GetAccNodes`), `95550` | Verified (`0x5cf630..0x5d1bb0`) | Live verified with `Version >= 9280` (`9300` -> `200 OK`: 3,804 games, Genshin regions, 2,238 relay nodes) |
 | Browser OAuth (`GET /login/social/url/` & `/login/social/status/`) | Verified (`0x47d4e4..0x47d9a6`) | Live verified end-to-end (Google login -> `mobile` + `mcode`) |
-| Authenticated `95554` -> `95556` (`StartAcc`) -> paid relay session | Verified (`app_service.cpp`, `login_form_v40.cpp`) | Pending live re-test with paid account after `v9300` + pre-`95537` fix |
-| `Tun2ProxySocket` RC2-128-ECB (`EncryptMethod=0x0a`, `cmd=1`, `cmd=4`) | Verified (`0x574790`, `0x56b5e0`, `0x59b68e..0x59ca00`) | Live relay node (`66.253.35.87:7041`) decrypted RC2 `cmd=1` and returned RC2-encrypted `{"error_code":1,"result":1}` for guest; full paid session pending |
-| Data Plane TCP (`ProxyPacket cmd=8`) & UDP (`new_udp_proto` 14B + XOR) | Verified (`tun2proxy.dll @ 0x100454b0`, `0x10087235`, `0x100850a0`) | Loopback mock relay verified; live paid relay pending |
+| Authenticated `95554` -> `95556` (`StartAcc`) -> paid relay session | Verified (`app_service.cpp`, `login_form_v40.cpp`) | Live verified end-to-end with paid account (`95554` -> `95537` -> `95541` -> `95556` `200 OK`) |
+| `Tun2ProxySocket` RC2-128-ECB (`EncryptMethod=0x0a`, `cmd=1`, `cmd=4`) | Verified (`0x574790`, `0x56b5e0`, `0x59b68e..0x59ca00`, `0x5aeeb3`) | Live verified on Moscow->Frankfurt node `66.253.35.21:7006` (`result=0`, `session_id`, `use_new_udp_proto=1`, `cmd=4` heartbeat) |
+| Data Plane TCP (`ProxyPacket cmd=8`) & UDP (`new_udp_proto` 14B + XOR) | Verified (`tun2proxy.dll @ 0x100454b0`, `0x10087235`, `0x100850a0`) | Live verified through `66.253.35.21:7006`: TCP `cmd=8 -> cmd=9` HTTP reply with `CF-RAY: ...-FRA`, UDP `new_udp_proto` 72B DNS reply from `1.1.1.1:53` |
 
 ---
 
@@ -97,7 +97,7 @@ message ProxyPacket {
 
 ### 2.2 Session Login (`Command = 1`) and Heartbeat (`Command = 4`)
 
-- **Login (`cmd = 1`):** RC2-encrypted JSON containing `username`, `password`, `session_id` (`0`), `game_id`, `zone_id`, `server_id`, `use_new_udp_proto: 1`, `udp_encrypt_on`, `tcp_proxy_encrypt_on`, `support_kcp`, `support_pure_grp`, `support_acclink`, etc.
+- **Login (`cmd = 1`):** RC2-encrypted JSON containing `username` (formatted as **`<channel>@<uid>`**, verified at `AccService::StartVPN @ 0x5db88d -> 0x5dcc66 -> 0x5aeeb3`, where `channel` and `password` come from `cmd = 95537` `AuthInit`), `password`, `game_id`, `zone_id`, `server_id`, `use_new_udp_proto: 1`, `udp_encrypt_on`, `tcp_proxy_encrypt_on`, `support_kcp`, `support_pure_grp`, `support_acclink`, etc. (`session_id` is omitted on initial login and included only on reconnect `@ 0x59b7c9`).
 - **Reply (`OnLoginRes @ 0x59c080`):** RC2-encrypted JSON with `result` (`0` = ok), `session_id` (`uint32`), `encrypt_method` (`"XOR"`), `encrypt_key` (string whose first byte `encrypt_key[0]` is the single-byte XOR key), `udp_encrypt_on`, `tcp_proxy_encrypt_on`, `use_new_udp_proto`.
 - **Heartbeat (`cmd = 4`):** Sent every 60 seconds (`0xea60` ms @ `0x59c6ae`): RC2-encrypted `{"timestamp": <monotonic_ms>}`.
 

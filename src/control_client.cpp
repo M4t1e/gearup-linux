@@ -70,6 +70,7 @@ SavedSession SavedSession::load_or_init(const std::string& path) {
             if (auto* v = j->find("phone_uid")) s.phone_uid = v->as_string();
             if (auto* v = j->find("token")) s.token = v->as_string();
             if (auto* v = j->find("password")) s.password = v->as_string();
+            if (auto* v = j->find("channel")) s.channel = v->as_string();
             if (auto* v = j->find("nickname")) s.nickname = v->as_string();
             if (auto* v = j->find("email")) s.email = v->as_string();
             if (auto* v = j->find("machine_id")) s.machine_id = v->as_string();
@@ -103,6 +104,7 @@ bool SavedSession::save(const std::string& path, std::string* err) const {
     j["phone_uid"] = phone_uid;
     j["token"] = token;
     j["password"] = password;
+    j["channel"] = channel;
     j["nickname"] = nickname;
     j["email"] = email;
     j["machine_id"] = machine_id;
@@ -172,6 +174,7 @@ void ControlClient::close() noexcept {
     next_context_ = 1;
     auth_initialized_ = false;
     ip_region_.clear();
+    channel_.clear();
 }
 
 bool ControlClient::send_all(std::span<const uint8_t> data, std::string* err) {
@@ -422,6 +425,9 @@ std::optional<JsonValue> ControlClient::auth_init(const SavedSession& session,
             auth_initialized_ = true;
             if (auto* v = resp->find("ip_region"); v && !v->as_string().empty()) {
                 ip_region_ = v->as_string();
+            }
+            if (auto* v = resp->find("channel"); v && !v->as_string().empty()) {
+                channel_ = v->as_string();
             }
         }
     }

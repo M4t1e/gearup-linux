@@ -55,6 +55,7 @@ bool ensure_auth_in_worker(ControlClient& ctrl, SavedSession& sess, std::string*
     }
     if (auto* v = resp->find("token"); v && !v->as_string().empty()) sess.token = v->as_string();
     if (auto* v = resp->find("password"); v && !v->as_string().empty()) sess.password = v->as_string();
+    if (auto* v = resp->find("channel"); v && !v->as_string().empty()) sess.channel = v->as_string();
     if (auto* v = resp->find("vip")) sess.vip = v->as_int(sess.vip);
     if (auto* v = resp->find("expire_time")) sess.expire_time = v->as_int(sess.expire_time);
     if (auto* v = resp->find("nickname"); v && !v->as_string().empty()) sess.nickname = v->as_string();
@@ -66,6 +67,7 @@ void update_session_fields(SavedSession& s, const JsonValue& j, const std::strin
     if (!uid.empty()) s.phone_uid = uid;
     if (auto* v = j.find("token"); v && !v->as_string().empty()) s.token = v->as_string();
     if (auto* v = j.find("password"); v && !v->as_string().empty()) s.password = v->as_string();
+    if (auto* v = j.find("channel"); v && !v->as_string().empty()) s.channel = v->as_string();
     if (auto* v = j.find("nickname"); v && !v->as_string().empty()) s.nickname = v->as_string();
     if (auto* v = j.find("email"); v && !v->as_string().empty()) s.email = v->as_string();
     if (auto* v = j.find("vip")) s.vip = v->as_int(s.vip);
@@ -691,7 +693,10 @@ void MainWindow::refreshAccountHeader() {
         if (session_.vip > 0) {
             label += " • VIP";
             if (session_.expire_time > 0) {
-                QDateTime dt = QDateTime::fromSecsSinceEpoch(session_.expire_time);
+                // Control Plane returns expire_time in Unix milliseconds (e.g. 1798383783000).
+                QDateTime dt = (session_.expire_time > 100000000000LL)
+                                   ? QDateTime::fromMSecsSinceEpoch(session_.expire_time)
+                                   : QDateTime::fromSecsSinceEpoch(session_.expire_time);
                 label += " до " + dt.toString("dd.MM.yyyy");
             }
         }

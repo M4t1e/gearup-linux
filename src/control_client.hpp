@@ -16,6 +16,7 @@ struct SavedSession {
     std::string phone_uid;
     std::string token;
     std::string password;
+    std::string channel;
     std::string nickname;
     std::string email;
     std::string machine_id;
@@ -100,6 +101,7 @@ public:
     bool connected() const noexcept { return fd_ >= 0 && rc4_tx_.initialized(); }
     bool auth_initialized() const noexcept { return auth_initialized_; }
     const std::string& ip_region() const noexcept { return ip_region_; }
+    const std::string& channel() const noexcept { return channel_; }
     const std::vector<uint8_t>& session_key() const noexcept { return rc4_key_; }
 
     // Sends an RC4-encrypted ControlPacket JSON RPC and decodes the matching reply JSON.
@@ -141,6 +143,7 @@ private:
     int32_t next_context_ = 1;
     bool auth_initialized_ = false;
     std::string ip_region_;
+    std::string channel_;
     std::vector<uint8_t> rc4_key_;
     crypto::StatefulRc4 rc4_tx_;
     crypto::StatefulRc4 rc4_rx_;

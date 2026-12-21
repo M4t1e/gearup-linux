@@ -92,6 +92,7 @@ bool ensure_authenticated_control(ControlClient& ctrl,
     if (has_account) {
         if (auto* v = auth_resp->find("token"); v && !v->as_string().empty()) session.token = v->as_string();
         if (auto* v = auth_resp->find("password"); v && !v->as_string().empty()) session.password = v->as_string();
+        if (auto* v = auth_resp->find("channel"); v && !v->as_string().empty()) session.channel = v->as_string();
         if (auto* v = auth_resp->find("vip")) session.vip = v->as_int(session.vip);
         if (auto* v = auth_resp->find("expire_time")) session.expire_time = v->as_int(session.expire_time);
         if (auto* v = auth_resp->find("nickname"); v && !v->as_string().empty()) session.nickname = v->as_string();
@@ -106,10 +107,11 @@ void update_session_from_login_json(SavedSession& session, const JsonValue& resp
     if (!phone_uid.empty()) session.phone_uid = std::string(phone_uid);
     if (auto* v = resp.find("token"); v && !v->as_string().empty()) session.token = v->as_string();
     if (auto* v = resp.find("password"); v && !v->as_string().empty()) session.password = v->as_string();
+    if (auto* v = resp.find("channel"); v && !v->as_string().empty()) session.channel = v->as_string();
     if (auto* v = resp.find("nickname"); v && !v->as_string().empty()) session.nickname = v->as_string();
     if (auto* v = resp.find("email"); v && !v->as_string().empty()) session.email = v->as_string();
-    if (auto* v = resp.find("vip")) session.vip = v->as_int();
-    if (auto* v = resp.find("expire_time")) session.expire_time = v->as_int();
+    if (auto* v = resp.find("vip")) session.vip = v->as_int(session.vip);
+    if (auto* v = resp.find("expire_time")) session.expire_time = v->as_int(session.expire_time);
 }
 
 int cmd_test_handshake() {
@@ -530,7 +532,10 @@ int cmd_boost(int argc, char** argv) {
     }
 
     RelayLoginParams lp;
-    lp.username = session.phone_uid;
+    // Matches AccService::StartVPN @ gearup_booster.exe 0x5db88d -> 0x5dcc66 -> 0x5aeeb3:
+    // relay username MUST be formatted as "<channel>@<uid>", where channel comes from cmd=95537.
+    const std::string& ch = !ctrl.channel().empty() ? ctrl.channel() : session.channel;
+    lp.username = !ch.empty() ? (ch + "@" + session.phone_uid) : session.phone_uid;
     lp.game_id = gid;
     lp.zone_id = zone_id;
     lp.server_id = sid;

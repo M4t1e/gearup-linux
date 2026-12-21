@@ -139,11 +139,11 @@ bool Tun2ProxySession::connect_and_login(const RelayLoginParams& params, std::st
     cipher_ = make_cipher_for_endpoint(params.server_ip, params.server_port);
 
     // Matches Tun2ProxySocket::SendLogin @ gearup_booster.exe 0x59b754..0x59c010.
+    // session_id is omitted on initial login (only sent on reconnect @ 0x59b7c9).
     // Request new_udp_proto=1 and disable proprietary KCP/GRP/AccLink extensions for native Linux relay.
     JsonValue req = JsonValue::object();
     req["username"] = params.username;
     req["password"] = params.password;
-    req["session_id"] = 0;
     req["game_id"] = params.game_id;
     req["zone_id"] = params.zone_id;
     req["server_id"] = params.server_id;
