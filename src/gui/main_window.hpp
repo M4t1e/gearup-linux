@@ -2,8 +2,12 @@
 
 #include "control_client.hpp"
 #include "widgets.hpp"
+#include "steam.hpp"
 
 #include <QMainWindow>
+#include <QThreadPool>
+#include <QElapsedTimer>
+#include <QDialog>
 #include <QProcess>
 #include <QSystemTrayIcon>
 #include <QTimer>
@@ -17,7 +21,7 @@
 #include <vector>
 
 class QAction;
-class QButtonGroup;
+class QMenu;
 class QComboBox;
 class QGridLayout;
 class QLabel;
@@ -26,7 +30,7 @@ class QListWidget;
 class QPlainTextEdit;
 class QPushButton;
 class QStackedWidget;
-class QToolButton;
+class QHBoxLayout;
 
 namespace gearup::gui {
 
@@ -39,7 +43,11 @@ public:
 
 protected:
     void closeEvent(QCloseEvent* event) override;
-    void changeEvent(QEvent* event) override;
+    bool eventFilter(QObject* object, QEvent* event) override;
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
 
 private slots:
     void onTestHandshake();
@@ -53,11 +61,8 @@ private slots:
 
     void onRefreshGames();
     void onCatalogFilterChanged();
-    void onCatalogItemActivated();
-    void onTogglePinSelectedCatalogGame();
 
-    void onSelectGameByGid(const QString& gid, bool switch_to_boost, bool auto_boost = false);
-    void onRemoveFavorite(const QString& gid);
+    void onSelectGameByGid(const QString& gid, bool auto_boost = true);
 
     void onZoneChanged(int index);
     void onNodeFilterChanged(const QString& text);
@@ -83,20 +88,51 @@ private slots:
 private:
     void setupUi();
     void setupTray();
-    void applyNativeKdeTheme();
+    friend class GuiTest;
+    bool loggedIn() const;
+    void addPreferences(QMenu* menu);
+    void showGameSettings();
+    void refreshOverlay();
+    void showConnectedLayout(bool connected);
+    void resetGameSelection();
+    void updateLauncherHint();
+    void setupLogin();
+    void setupHome();
+    void setupCatalog();
+    void setupBoost();
+    void setupLogs();
+    void showAccount();
+    void showRegions(int current);
+    void finishLoginInWorker(uint64_t request, const std::string& uid, const std::string& code,
+                             SavedSession device);
+    void loginSucceeded(const SavedSession& session);
+    void loadCatalog();
+    void saveCatalog() const;
+    void setFavorite(const QString& gid, bool pin);
+    void updateSuggestions();
+    void pickSuggestion(int row);
+    void changeCatalogPage(int delta);
+    void openCatalog(const QString& filter);
+    GameCardWidget* createCard(const GameEntry& game, bool large);
+    void resetNodes();
+    void finishAutoBoost();
+    void displayZones(std::vector<GameZone> zones);
+    void saveLauncher();
+    void feedBoostOutput(const QByteArray& data);
+    void readBoostLine(const QString& line);
     void loadUiPrefs();
     void saveUiPrefs() const;
     void refreshAccountHeader();
     void rebuildMyGamesGrid();
     void repopulateCatalogList();
-    void repopulateNodeCombo();
+    void repopulateNodeCombo(bool startMonitor = true);
     void refreshHeroBanner();
     void updateRouteSummaryLabel();
     void updateTrayState();
     void appendLog(const QString& line);
     void setBoostUiState(const QString& statusText, bool active, bool busy);
+    void startBoostProcess(const QString& program, const QStringList& args);
     void stopBoostProcess(bool waitForExit);
-    void joinOAuthThread();
     void runInBackground(std::function<void()> fn);
     const GameEntry* findGameByGid(const std::string& gid) const;
     const RelayNode* currentSelectedNode() const;
@@ -114,13 +150,23 @@ private:
     bool tray_notified_ = false;
     bool pending_auto_boost_ = false;
 
+    QString pending_login_gid_;
+    bool pending_login_boost_ = false;
+    SteamLibrary steam_;
+    QString steam_id_;
+    bool remember_region_ = true;
+    bool quick_boost_ = true;
+    bool tray_on_close_ = true;
+    QLabel* overlay_ = nullptr;
+    QHash<QString, QString> launcher_paths_;
+    QHash<QString, QString> game_regions_;
     SavedSession session_;
     std::vector<GameEntry> all_games_;
     std::vector<std::string> favorite_gids_;
     std::vector<GameZone> current_zones_;
     std::vector<RelayNode> current_nodes_;
     std::vector<int> filtered_node_indices_;
-    std::unordered_map<std::string, int> measured_node_rtt_;  // node.id -> measured TCP ms
+    std::unordered_map<std::string, int> measured_node_rtt_;  // relay endpoint -> measured TCP ms
     std::vector<std::string> current_vpn_cidrs_;
     std::vector<std::string> current_bypass_cidrs_;
     std::string current_game_ping_ip_;
@@ -142,8 +188,10 @@ private:
     QAction* tray_stop_action_ = nullptr;
     QTimer ping_timer_;
 
-    // Root pages: 0 = Login, 1 = Main KDE Shell
-    QStackedWidget* root_pages_ = nullptr;
+    QDialog* login_ = nullptr;
+    QElapsedTimer elapsed_;
+    QPixmap backdrop_;
+    QTimer elapsed_timer_;
 
     // Login page widgets
     QLabel* oauth_status_label_ = nullptr;
@@ -153,44 +201,48 @@ private:
     QLineEdit* email_code_edit_ = nullptr;
     QPushButton* email_send_btn_ = nullptr;
     QPushButton* email_login_btn_ = nullptr;
-    QPushButton* back_to_app_btn_ = nullptr;
-
-    // Sidebar widgets
-    QButtonGroup* nav_group_ = nullptr;
-    QToolButton* nav_my_games_ = nullptr;
-    QToolButton* nav_catalog_ = nullptr;
-    QToolButton* nav_boost_ = nullptr;
-    QToolButton* nav_logs_ = nullptr;
-    QLabel* sidebar_user_label_ = nullptr;
-    QLabel* sidebar_vip_badge_ = nullptr;
-    QPushButton* sidebar_account_btn_ = nullptr;
-    QPushButton* sidebar_logout_btn_ = nullptr;
-
-    // Main content stack: 0 = My Games, 1 = Catalog, 2 = Boost Cockpit, 3 = Logs & Network
+    QPushButton* back_btn_ = nullptr;
+    QPushButton* nav_home_ = nullptr;
+    QPushButton* nav_catalog_ = nullptr;
+    QPushButton* nav_boost_ = nullptr;
+    QPushButton* account_btn_ = nullptr;
+    QLabel* vip_badge_ = nullptr;
+    QPushButton* membership_btn_ = nullptr;
     QStackedWidget* content_pages_ = nullptr;
+    QLineEdit* catalog_search_edit_ = nullptr;
+    QListWidget* suggestions_ = nullptr;
 
-    // Page 0: My Games
-    QWidget* my_games_grid_host_ = nullptr;
-    QGridLayout* my_games_grid_ = nullptr;
-    QLabel* my_games_empty_lbl_ = nullptr;
+    QHBoxLayout* home_row_ = nullptr;
+    QPushButton* my_games_btn_ = nullptr;
     std::vector<GameCardWidget*> my_game_cards_;
 
-    // Page 1: Catalog
-    QLineEdit* catalog_search_edit_ = nullptr;
     QComboBox* catalog_type_combo_ = nullptr;
     QPushButton* catalog_refresh_btn_ = nullptr;
-    QPushButton* catalog_pin_btn_ = nullptr;
-    QPushButton* catalog_open_btn_ = nullptr;
-    QListWidget* catalog_list_ = nullptr;
     QLabel* catalog_count_lbl_ = nullptr;
+    QLabel* catalog_status_ = nullptr;
+    QLabel* catalog_page_lbl_ = nullptr;
+    QPushButton* previous_page_ = nullptr;
+    QPushButton* next_page_ = nullptr;
+    QLabel* catalog_empty_ = nullptr;
+    QGridLayout* catalog_grid_ = nullptr;
+    std::vector<GameCardWidget*> catalog_cards_;
+    std::vector<int> matches_;
+    int catalog_page_ = 0;
+    bool catalog_loaded_ = false;
 
     // Page 2: Boost Cockpit
     QLabel* hero_cover_lbl_ = nullptr;
     QLabel* hero_game_title_ = nullptr;
     QLabel* hero_game_sub_ = nullptr;
     QLabel* hero_status_pill_ = nullptr;
-    BoostActionButton* boost_btn_ = nullptr;
+    QPushButton* boost_btn_ = nullptr;
 
+    QWidget* route_panel_ = nullptr;
+    QWidget* connected_panel_ = nullptr;
+    QLabel* connected_region_ = nullptr;
+    QLabel* connected_node_ = nullptr;
+    QGridLayout* launcher_ = nullptr;
+    QPushButton* overlay_btn_ = nullptr;
     QComboBox* mode_combo_ = nullptr;
     QLabel* route_summary_lbl_ = nullptr;
     QComboBox* zone_combo_ = nullptr;
@@ -208,6 +260,7 @@ private:
     QLabel* metric_tx_val_ = nullptr;
     QLabel* metric_rx_val_ = nullptr;
 
+    QLabel* launch_hint_ = nullptr;
     QLineEdit* custom_game_edit_ = nullptr;
     QPushButton* browse_game_btn_ = nullptr;
     QPushButton* launch_custom_btn_ = nullptr;
@@ -219,12 +272,16 @@ private:
     QPlainTextEdit* log_view_ = nullptr;
 
     // Async state
+    QThreadPool workers_;
+    uint64_t catalog_req_ = 0;
+    std::atomic<uint64_t> login_req_{0};
+    bool probing_ = false;
+    bool stopping_ = false;
+    QByteArray stdout_buffer_;
     std::atomic<bool> shutting_down_{false};
-    std::atomic<bool> cancel_oauth_{false};
     std::atomic<bool> ping_probe_busy_{false};
     std::atomic<uint64_t> active_zone_req_{0};
     std::atomic<uint64_t> active_node_req_{0};
-    std::thread oauth_thread_;
     std::unique_ptr<QProcess> boost_proc_;
     bool boost_active_ = false;
     bool boost_starting_ = false;

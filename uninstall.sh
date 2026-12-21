@@ -8,6 +8,7 @@ rm -f \
     "${PREFIX}/bin/gearup-run" \
     "${PREFIX}/bin/gearup-genshin" \
     "${PREFIX}/share/applications/gearup-linux.desktop" \
+    "${PREFIX}/share/icons/hicolor/scalable/apps/gearup-linux-booster.svg" \
     "${PREFIX}/share/icons/hicolor/scalable/apps/gearup-linux.svg"
 rm -rf "${PREFIX}/share/gearup-linux"
 

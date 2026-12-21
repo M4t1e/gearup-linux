@@ -1,0 +1,38 @@
+[
+  {
+    "bg": "https://file.booster.gearupportal.com/file/64d302a9a4e01dc48eccbb652sQ93sTm03.jpeg",
+    "card": "https://file.booster.gearupportal.com/file/64f581998b2cdcb06f3cf556ElgYyNx903.png",
+    "gid": "567b2289a26c75142a026393",
+    "logo": "https://file.booster.gearupportal.com/file/6514e10b0a045e4e9fe0333daYRh6NhA03.png",
+    "name": "Counter-Strike 2",
+    "sub": "Steam&Faceit&CS:GO",
+    "type": "client"
+  },
+  {
+    "bg": "https://file.booster.gearupportal.com/file/64ccb1261fa0cc72b92a667cOwk8zbsD03.jpeg",
+    "card": "https://file.booster.gearupportal.com/file/64cb11eba4a6705041e2dd648JIKeUVS03.png",
+    "gid": "64c8730a82865a40e43d156c",
+    "logo": "https://file.booster.gearupportal.com/file/64cb11ebe8b30923bd260921hfJ2IaPB03.png",
+    "name": "PAYDAY 3",
+    "sub": "",
+    "type": "client"
+  },
+  {
+    "bg": "https://file.booster.gearupportal.com/file/692fb106d3ac1ba45ef3a99fZu9KRBmO03.jpeg",
+    "card": "https://file.booster.gearupportal.com/file/692fadb9fb9232427a7bcd2eAXI5AWqb03.png",
+    "gid": "59ef1309e3a8b2d0b0fa5a24",
+    "logo": "https://file.booster.gearupportal.com/file/692fb106d98a5fe227ee7f58H12d85Tf03.png",
+    "name": "Destiny 2",
+    "sub": "Bungie",
+    "type": "client"
+  },
+  {
+    "bg": "https://file.booster.gearupportal.com/file/64488522cc777c7c2262e410iPS9PRS803.jpeg",
+    "card": "https://file.booster.gearupportal.com/file/6447a2df9781de1726ebd66000JrJvot03.png",
+    "gid": "63e851e71fda232135a07eaf",
+    "logo": "https://file.booster.gearupportal.com/file/643502519e15b72b57c8ec36qbZBbB4U03",
+    "name": "Honkai: Star Rail",
+    "sub": "miHoYo",
+    "type": "client"
+  }
+]

@@ -1,16 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="0 0 72 72">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#111824"/>
-      <stop offset="100%" stop-color="#0b1018"/>
+    <linearGradient id="upper" gradientUnits="userSpaceOnUse" x1="34" y1="24" x2="62" y2="4">
+      <stop stop-color="#3150f7"/>
+      <stop offset="1" stop-color="#20379e"/>
     </linearGradient>
-    <linearGradient id="bolt" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#26f0be"/>
-      <stop offset="100%" stop-color="#0ea5e9"/>
+    <linearGradient id="upperFold" gradientUnits="userSpaceOnUse" x1="34" y1="28" x2="62" y2="4">
+      <stop stop-color="#2566f6"/>
+      <stop offset=".55" stop-color="#215bdb"/>
+      <stop offset="1" stop-color="#20379e"/>
+    </linearGradient>
+    <linearGradient id="lower" gradientUnits="userSpaceOnUse" x1="9" y1="37" x2="46" y2="54">
+      <stop stop-color="#2c75f8"/>
+      <stop offset="1" stop-color="#00a3ff"/>
+    </linearGradient>
+    <linearGradient id="lowerFold" gradientUnits="userSpaceOnUse" x1="9" y1="37" x2="51" y2="49">
+      <stop stop-color="#2881f9"/>
+      <stop offset="1" stop-color="#03b3fe"/>
     </linearGradient>
   </defs>
-  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#bg)" stroke="#1ee3b5" stroke-width="4"/>
-  <path d="M64 20 L102 36 V64 C102 88 85 104 64 110 C43 104 26 88 26 64 V36 Z"
-        fill="#162233" stroke="#253952" stroke-width="3"/>
-  <polygon points="71,32 45,68 62,68 57,96 84,59 67,59" fill="url(#bolt)"/>
+
+  <path fill="url(#upper)" d="M8 35 62 4 30.5 34.5 36 37.3Z"/>
+  <path fill="url(#upperFold)" d="M24 34 62 4 30.5 34.5 36 37.3Z"/>
+
+  <path fill="url(#lower)" d="M9 36.7 51 49 50.7 42.5 63 68Z"/>
+  <path fill="url(#lowerFold)" d="M9 36.7 51 49 54 56Z"/>
+
+  <path fill="#11f2fa" d="M64 4V66L55.9 25.2 48 27.2Z"/>
+  <path fill="#1fe1e8" d="M48 27.2 59 17 64 66 55.9 25.2Z"/>
 </svg>

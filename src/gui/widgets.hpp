@@ -1,19 +1,16 @@
 #pragma once
 
-#include <QFrame>
-#include <QHash>
+#include <QCache>
 #include <QPixmap>
 #include <QPushButton>
 #include <QSet>
 #include <QString>
-#include <QTimer>
 #include <QWidget>
 
 #include <cstdint>
 #include <deque>
 #include <string>
 
-class QLabel;
 class QNetworkAccessManager;
 
 namespace gearup::gui {
@@ -29,7 +26,6 @@ public:
     explicit ArtCache(QObject* parent = nullptr);
 
     QPixmap getOrFetch(const QString& url);
-    static QPixmap roundedPixmap(const QPixmap& src, const QSize& targetSize, int radius);
 
 signals:
     void artReady(const QString& url, const QPixmap& pixmap);
@@ -39,11 +35,11 @@ private:
 
     QNetworkAccessManager* nam_ = nullptr;
     QString cache_dir_;
-    QHash<QString, QPixmap> mem_cache_;
+    QCache<QString, QPixmap> mem_cache_{64 * 1024};  // KiB
     QSet<QString> inflight_;
 };
 
-// Native KDE palette-aware live ping sparkline graph (GearUP-style latency monitor).
+// Live ping sparkline graph (GearUP-style latency monitor).
 class PingGraphWidget : public QWidget {
     Q_OBJECT
 
@@ -59,8 +55,8 @@ public:
     double avgPing() const noexcept;
     double jitter() const noexcept;
 
-    QSize sizeHint() const override { return QSize(360, 128); }
-    QSize minimumSizeHint() const override { return QSize(220, 108); }
+    QSize sizeHint() const override { return QSize(360, 90); }
+    QSize minimumSizeHint() const override { return QSize(180, 68); }
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -71,77 +67,73 @@ private:
     QString subtitle_;
 };
 
-// GearUP-style native Qt6 Boost button with smooth pulsing active indicator (0% CPU when idle).
-class BoostActionButton : public QPushButton {
-    Q_OBJECT
+enum class Glyph {
+    Back,
+    Next,
+    Menu,
+    Close,
+    Minimize,
+    Search,
+    Gamepad,
+    Monitor,
+    Account,
+    Vip,
+    Settings,
+    Promote,
+    Pin,
+    Remove,
+    Refresh,
+    Folder,
+    Play,
+    Guide,
+    Arrow
+};
+QIcon symbol(Glyph glyph, QColor color = Qt::white);
+void drawCover(QPainter& painter, const QRectF& area, const QPixmap& artwork);
 
+class BannerButton : public QPushButton {
 public:
-    enum class VisualState {
-        Idle,
-        Connecting,
-        Active,
-    };
-
-    explicit BoostActionButton(QWidget* parent = nullptr);
-
-    void setVisualState(VisualState state);
-    VisualState visualState() const noexcept { return state_; }
-
-    QSize sizeHint() const override { return QSize(230, 52); }
-
-protected:
-    void paintEvent(QPaintEvent* event) override;
-    void enterEvent(QEnterEvent* event) override;
-    void leaveEvent(QEvent* event) override;
+    explicit BannerButton(bool vip, QWidget* parent = nullptr);
+    void paintEvent(QPaintEvent*) override;
 
 private:
-    VisualState state_ = VisualState::Idle;
-    bool hovered_ = false;
-    double phase_ = 0.0;
-    QTimer anim_timer_;
+    bool vip_;
 };
 
-// GearUP-style visual game cover card for "Мои игры" grid.
-class GameCardWidget : public QFrame {
+class GameCardWidget : public QPushButton {
     Q_OBJECT
-
 public:
-    GameCardWidget(const QString& gid,
-                   const QString& title,
-                   const QString& subtitle,
-                   const QString& artUrl,
-                   bool selected,
-                   bool boosting,
+    GameCardWidget(const QString& gid, const QString& title, const QString& artUrl, bool large, bool pinned,
                    QWidget* parent = nullptr);
-
     QString gid() const { return gid_; }
     QString artUrl() const { return art_url_; }
-    void setCoverPixmap(const QPixmap& pix);
-    void setActiveFlags(bool selected, bool boosting);
-
+    void setCoverPixmap(const QPixmap& pix) {
+        cover_ = pix;
+        update();
+    }
+    void setBoosting(bool active) {
+        boosting_ = active;
+        update();
+    }
 signals:
-    void openRequested(const QString& gid);
-    void quickBoostRequested(const QString& gid);
-    void removeRequested(const QString& gid);
+    void settingsRequested();
+    void pinRequested();
+    void promoteRequested();
 
 protected:
-    void paintEvent(QPaintEvent* event) override;
-    void mouseReleaseEvent(QMouseEvent* event) override;
+    void paintEvent(QPaintEvent*) override;
     void enterEvent(QEnterEvent* event) override;
     void leaveEvent(QEvent* event) override;
 
 private:
     QString gid_;
     QString title_;
-    QString subtitle_;
     QString art_url_;
     QPixmap cover_;
-    bool selected_ = false;
+    bool large_;
+    bool pinned_;
     bool boosting_ = false;
-    bool hovered_ = false;
-
-    QPushButton* boost_btn_ = nullptr;
-    QPushButton* remove_btn_ = nullptr;
+    QWidget* actions_;
 };
 
 }  // namespace gearup::gui

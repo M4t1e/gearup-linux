@@ -1,0 +1,8 @@
+<RCC>
+  <qresource prefix="/assets">
+    <file>theme.qss</file>
+    <file>gearup-linux.svg</file>
+    <file>chevron.svg</file>
+    <file>featured.json</file>
+  </qresource>
+</RCC>

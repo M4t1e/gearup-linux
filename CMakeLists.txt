@@ -33,19 +33,26 @@ if(BUILD_GUI)
     find_package(Qt6 COMPONENTS Widgets Network Svg QUIET)
     if(Qt6Widgets_FOUND AND Qt6Network_FOUND)
         set(CMAKE_AUTOMOC ON)
-        add_executable(gearup-linux-gui
-            src/gui/main_gui.cpp
+        set(CMAKE_AUTORCC ON)
+        add_library(gearup_ui STATIC
+            src/gui/steam.cpp
+            src/gui/layout.cpp
+            src/gui/library.cpp
             src/gui/widgets.cpp
             src/gui/widgets.hpp
             src/gui/main_window.cpp
             src/gui/main_window.hpp
         )
-        target_link_libraries(gearup-linux-gui PRIVATE gearup_core Qt6::Widgets Qt6::Network)
+        target_link_libraries(gearup_ui PUBLIC gearup_core Qt6::Widgets Qt6::Network)
+        target_include_directories(gearup_ui PUBLIC src/gui)
+        target_compile_options(gearup_ui PRIVATE -Wall -Wextra -Wpedantic)
+        add_executable(gearup-linux-gui src/gui/main_gui.cpp assets/gui.qrc)
+        target_link_libraries(gearup-linux-gui PRIVATE gearup_ui)
         if(Qt6Svg_FOUND)
             target_link_libraries(gearup-linux-gui PRIVATE Qt6::Svg)
         endif()
         target_compile_options(gearup-linux-gui PRIVATE -Wall -Wextra -Wpedantic)
-        message(STATUS "Qt6 Widgets+Network found: building native KDE Qt6 gearup-linux-gui")
+        message(STATUS "Qt6 Widgets+Network found: building native Qt6 gearup-linux-gui")
     else()
         message(WARNING "Qt6::Widgets or Qt6::Network not found: skipping gearup-linux-gui (CLI gearup-linux will still be built)")
     endif()
@@ -58,6 +65,13 @@ target_compile_options(gearup_tests PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME gearup_unit_and_relay_tests COMMAND gearup_tests)
 
 if(TARGET gearup-linux-gui)
+    find_package(Qt6Test QUIET)
+    if(TARGET Qt6::Test)
+        add_executable(gearup_gui_tests tests/test_gui.cpp assets/gui.qrc)
+        target_link_libraries(gearup_gui_tests PRIVATE gearup_ui Qt6::Test)
+        add_test(NAME gearup_gui_workflows COMMAND gearup_gui_tests)
+        set_tests_properties(gearup_gui_workflows PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
     add_test(NAME gearup_gui_offscreen_smoke COMMAND gearup-linux-gui --smoke-test)
     set_tests_properties(gearup_gui_offscreen_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
