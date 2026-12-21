@@ -10,10 +10,16 @@
 
 namespace gearup::proto {
 
-// Build-dependent protocol constants verified against official GearUP Booster PC 2.59.0.490 (build 9240).
-// Provenance: unpacked gearup_booster.exe and tun2proxy.dll from GearUP-2.59.0-win.exe (build 9240).
+// Build-dependent protocol constants recovered from official GearUP Booster PC 2.59.0.490 (build 9240),
+// with Control Plane client version updated to live-verified 9300.
+// Provenance:
+//   - Binary RE: unpacked gearup_booster.exe and tun2proxy.dll from GearUP-2.59.0-win.exe (build 9240).
+//   - Live server probe against glg.booster.gearupportal.com:8764:
+//       Version 9240 / 9260 -> cmd=95537 returns {"result":401} (deprecated build)
+//       Version >= 9280 (tested 9280..9500) -> cmd=95537/95539/95540/95541 return {"result":200}
 namespace build_9240 {
-inline constexpr int32_t kClientVersion = 9240;  // 0x2418, gearup_booster.exe @ 0x6c7c30
+inline constexpr int32_t kBinaryProvenanceVersion = 9240;  // 0x2418, gearup_booster.exe @ 0x6c7c30
+inline constexpr int32_t kClientVersion = 9300;            // Live-accepted minimum-compatible version (override via GEARUP_CLIENT_VERSION)
 inline constexpr std::string_view kControlHost = "glg.booster.gearupportal.com";
 inline constexpr uint16_t kControlPort = 8764;
 inline constexpr std::string_view kWebBaseUrl = "https://win.booster.gearupportal.com";
@@ -21,6 +27,7 @@ inline constexpr std::string_view kWebHeader = "GearUP-Booster: 1";
 
 // Control Plane RPC commands (gearup_booster.exe app_service.cpp @ 0x5cf630..0x5d1bb0)
 inline constexpr int32_t kCmdHandshake = 1;
+inline constexpr int32_t kCmdHeartbeat = 2;
 inline constexpr int32_t kCmdAuthInit = 95537;      // 0x17531
 inline constexpr int32_t kCmdTypeQuery = 95538;     // 0x17532
 inline constexpr int32_t kCmdGetGameList = 95539;   // 0x17533

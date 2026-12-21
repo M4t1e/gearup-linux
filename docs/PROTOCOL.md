@@ -9,12 +9,12 @@ This document records the wire protocols recovered from the official GearUP Boos
 | Component | Static RE (Build `9240`) | Live Server Verification |
 | --- | --- | --- |
 | Control Plane TCP framing & Protobuf `Packet` | Verified (`0x57d930..0x57dc60`) | Live verified (`glg.booster.gearupportal.com:8764`) |
-| RSA-512 -> 16-byte Stateful RC4 handshake (`cmd=1`) | Verified (`0x56c240`, `0x6b081d`, `0x572938`) | Live verified (3/3 clean 16-byte RC4 keys) |
-| Stateful RC4 RPC framing (`95537`, `95539`) | Verified (`0x5cf630..0x5d1bb0`) | Live verified (unauthenticated `401` / `405` JSON replies) |
-| Browser OAuth URLs (`GET /login/social/url/`) | Verified (`0x47d4e4..0x47d9a6`) | Live verified (`200 OK` on `win.booster.gearupportal.com`) |
-| Authenticated `95554` -> `95539` -> `95540` -> `95541` -> `95556` | Verified (`app_service.cpp`) | Pending live test with a paid user account |
-| `Tun2ProxySocket` RC2-128-ECB (`EncryptMethod=0x0a`, `cmd=1`, `cmd=4`) | Verified (`0x574790`, `0x56b5e0`, `0x59b68e..0x59ca00`) | Mock relay verified; live relay pending paid account |
-| Data Plane TCP (`ProxyPacket cmd=8`) & UDP (`new_udp_proto` 14B + XOR) | Verified (`tun2proxy.dll @ 0x100454b0`, `0x10087235`, `0x100850a0`) | Mock relay verified; live relay pending paid account |
+| RSA-512 -> 16-byte Stateful RC4 handshake (`cmd=1`) & heartbeat (`cmd=2`) | Verified (`0x56c240`, `0x6b081d`, `0x572938`) | Live verified (16-byte RC4 keys + echoed `cmd=2`) |
+| `cmd=95537` (`AuthInit`), `95539` (`GetGameList`), `95540` (`GetGameZones`), `95541` (`GetAccNodes`), `95550` | Verified (`0x5cf630..0x5d1bb0`) | Live verified with `Version >= 9280` (`9300` -> `200 OK`: 3,804 games, Genshin regions, 2,238 relay nodes) |
+| Browser OAuth (`GET /login/social/url/` & `/login/social/status/`) | Verified (`0x47d4e4..0x47d9a6`) | Live verified end-to-end (Google login -> `mobile` + `mcode`) |
+| Authenticated `95554` -> `95556` (`StartAcc`) -> paid relay session | Verified (`app_service.cpp`, `login_form_v40.cpp`) | Pending live re-test with paid account after `v9300` + pre-`95537` fix |
+| `Tun2ProxySocket` RC2-128-ECB (`EncryptMethod=0x0a`, `cmd=1`, `cmd=4`) | Verified (`0x574790`, `0x56b5e0`, `0x59b68e..0x59ca00`) | Live relay node (`66.253.35.87:7041`) decrypted RC2 `cmd=1` and returned RC2-encrypted `{"error_code":1,"result":1}` for guest; full paid session pending |
+| Data Plane TCP (`ProxyPacket cmd=8`) & UDP (`new_udp_proto` 14B + XOR) | Verified (`tun2proxy.dll @ 0x100454b0`, `0x10087235`, `0x100850a0`) | Loopback mock relay verified; live paid relay pending |
 
 ---
 
@@ -27,7 +27,7 @@ This document records the wire protocols recovered from the official GearUP Boos
 message ControlPacket {
   required int32 Command  = 1;
   optional int32 Context  = 2;  // monotonically incremented per RPC
-  optional int32 Version  = 3;  // 9240 (0x2418) for build 2.59.0
+  optional int32 Version  = 3;  // >= 9280 required live (9240/9260 -> 401); client defaults to 9300 (override via GEARUP_CLIENT_VERSION)
   optional int32 Compress = 4;  // 0 = raw, 1 = zlib-compressed after RC4 decrypt
   optional int32 ExtraInt = 5;
   optional bytes Extra    = 6;
@@ -61,15 +61,15 @@ Required header: `GearUP-Booster: 1`.
 
 | Command | Hex | Purpose | Request JSON Keys |
 | --- | --- | --- | --- |
-| `95537` | `0x17531` | Auth / Session Init | `id`, `machine`, `lang`, `gclid`, `mac`, `code`, `skip`, `token`, `check_version`, `os_ver`, `os_bit`, `os_lang`, `time_zone`, `channel`, `appsflyer_id` |
-| `95539` | `0x17533` | GetGameList | `dummy`, `list_timestamp`, `launch_flag` |
+| `95537` | `0x17531` | Auth / Session Init | `id` (MAC for guest, `phone_uid` if logged in), `machine`, `lang`, `gclid`, `mac`, `skip: true` **OR** `token` (mutually exclusive), `check_version`, `os_ver` (`1000`), `os_bit` (`64`), `os_lang` (`1033` int), `time_zone` (`"3"`), `ie` (`"11"`), `channel` (`""`), `appsflyer_id`. **Must succeed (`200`) on the TCP connection before `95554`, `95539`, `95540`, or `95541` (otherwise server replies `405`).** |
+| `95539` | `0x17533` | GetGameList | `dummy` (`"dummy"`), `list_timestamp` (string `""`), `launch_flag` (bool `true`) |
 | `95540` | `0x17534` | GetGameZones | `gid` |
-| `95541` | `0x17535` | GetAccNodes | `uid`, `gid`, `sid`, `time_zone`, `platform_config` |
-| `95554` | `0x17542` | Login (AuthCode) | `phone_uid`, `auth_code`, `mac_uid`, `machine`, `force` |
+| `95541` | `0x17535` | GetAccNodes | `uid`, `gid`, `sid`, `time_zone` (`"3"`); `platform_config` is an optional object map (omitted when empty; sending a string causes `500`) |
+| `95554` | `0x17542` | Login (AuthCode) | `phone_uid`, `auth_code`, `mac_uid`, `machine` (omit `force` initially; resend with `"force": "true"` only on `result=409`) |
 | `95555` | `0x17543` | Logout | `phone_uid`, `mac_uid` |
 | `95556` | `0x17544` | StartAcc / StopAcc | `gid`, `sid`, `acc_id` |
 
-Node objects returned inside `cmd = 95541` (`array`) expose keys: `id`, `name`, `type`, `ip`, `port`, `tls_port`, `udp`, `password` (or top-level `password`), `location`, `rtt`, `weight`, `route_table`.
+Node objects returned inside `cmd = 95541` (`array`) expose keys: `id`, `name`, `type` (`"tun2proxy"` or `"proxy"`), `ip`, `port`, `tls_port`, `quic_port`, `ingress_name`, `egress_name`, `rtt`, `weight`, `online`, `total`, `vip`. The user's relay `password` is returned in `cmd = 95537` (`AuthInit`).
 
 ---
 

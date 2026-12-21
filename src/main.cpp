@@ -41,19 +41,22 @@ bool parse_u16(std::string_view s, uint16_t& out) {
 
 void print_usage(const char* argv0) {
     std::cout
-        << "gearup-linux - Native Linux interoperability client for GearUP Booster PC (protocol build 9240)\n\n"
+        << "gearup-linux - Native Linux interoperability client for GearUP Booster PC (protocol v"
+        << ControlClient::default_client_version() << ", RE build "
+        << proto::build_9240::kBinaryProvenanceVersion << ")\n\n"
         << "Usage: " << argv0 << " <command> [options]\n\n"
         << "Commands:\n"
-        << "  test-handshake            Live RSA-512 -> RC4 handshake test against glg.booster.gearupportal.com:8764\n"
+        << "  test-handshake            Live RSA-512 -> RC4 -> 95537 -> 95539 test against glg.booster.gearupportal.com:8764\n"
         << "  oauth-urls                Fetch live OAuth login URLs from win.booster.gearupportal.com\n"
         << "  login [--provider P]      Browser OAuth login (google|steam|discord|vk|all) and save session\n"
         << "  login-email <email>       Email verification code login and save session\n"
         << "  status                    Show saved session metadata (without secrets)\n"
-        << "  games [--search Q]        List/search games via cmd=95539 (requires login)\n"
-        << "  zones --gid <id>          List zones/servers for a game via cmd=95540 (requires login)\n"
-        << "  nodes --gid <g> --sid <s> List relay nodes via cmd=95541 (requires login)\n"
+        << "  games [--search Q]        List/search games via cmd=95539 (works logged in or guest)\n"
+        << "  zones --gid <id>          List zones/servers for a game via cmd=95540 (works logged in or guest)\n"
+        << "  nodes --gid <g> --sid <s> List relay nodes via cmd=95541 [--limit N] [--all-types] [--raw]\n"
         << "  boost --gid <g> --sid <s> Connect relay and start Linux TPROXY daemon (needs CAP_NET_ADMIN / sudo)\n"
-        << "        [--session-file PATH] [--node-index N] [--node-ip IP --node-port P --node-udp-port U --node-pass PW]\n"
+        << "        [--session-file PATH] [--node-index N] [--node-ip IP --node-port P --node-udp-port U --acc-id ID]\n"
+        << "        [--zone-id Z --game-name GN --zone-name ZN --server-name SN --node-pass PW]\n"
         << "        [--listen-tcp 19800] [--listen-udp 19801] [--exit-on-stdin-eof] [--verbose]\n"
         << "  relay --server-ip IP --server-port P --user U --pass PW [--udp-port U]\n"
         << "        [--gid G] [--sid S] [--listen-tcp 19800] [--listen-udp 19801] [--exit-on-stdin-eof] [--verbose]\n"
@@ -63,7 +66,13 @@ void print_usage(const char* argv0) {
 bool ensure_authenticated_control(ControlClient& ctrl,
                                   SavedSession& session,
                                   const std::string& session_path,
-                                  std::string* err) {
+                                  std::string* err,
+                                  bool require_account = false) {
+    const bool has_account = !session.phone_uid.empty() && !session.token.empty();
+    if (require_account && !has_account) {
+        if (err) *err = "No saved account session. Run 'gearup-linux login' first.";
+        return false;
+    }
     if (!ctrl.connect_and_handshake(proto::build_9240::kControlHost, proto::build_9240::kControlPort, 10, err)) {
         return false;
     }
@@ -74,18 +83,21 @@ bool ensure_authenticated_control(ControlClient& ctrl,
     if (res != 0 && res != 200) {
         if (err) {
             *err = "Control Plane auth_init(95537) failed (result=" + std::to_string(res) +
+                   ", ver=" + std::to_string(ctrl.client_version()) +
                    "). Run 'gearup-linux login' first. Raw: " + auth_resp->dump();
         }
         return false;
     }
 
-    if (auto* v = auth_resp->find("token"); v && !v->as_string().empty()) session.token = v->as_string();
-    if (auto* v = auth_resp->find("password"); v && !v->as_string().empty()) session.password = v->as_string();
-    if (auto* v = auth_resp->find("vip")) session.vip = v->as_int(session.vip);
-    if (auto* v = auth_resp->find("expire_time")) session.expire_time = v->as_int(session.expire_time);
-    if (auto* v = auth_resp->find("nickname"); v && !v->as_string().empty()) session.nickname = v->as_string();
-    if (session_path == SavedSession::default_path()) {
-        session.save(session_path);
+    if (has_account) {
+        if (auto* v = auth_resp->find("token"); v && !v->as_string().empty()) session.token = v->as_string();
+        if (auto* v = auth_resp->find("password"); v && !v->as_string().empty()) session.password = v->as_string();
+        if (auto* v = auth_resp->find("vip")) session.vip = v->as_int(session.vip);
+        if (auto* v = auth_resp->find("expire_time")) session.expire_time = v->as_int(session.expire_time);
+        if (auto* v = auth_resp->find("nickname"); v && !v->as_string().empty()) session.nickname = v->as_string();
+        if (session_path == SavedSession::default_path()) {
+            session.save(session_path);
+        }
     }
     return true;
 }
@@ -104,8 +116,8 @@ int cmd_test_handshake() {
     ControlClient ctrl;
     std::string err;
     std::cout << "[handshake] Connecting to " << proto::build_9240::kControlHost << ":"
-              << proto::build_9240::kControlPort << " (protocol build "
-              << proto::build_9240::kClientVersion << ")...\n";
+              << proto::build_9240::kControlPort << " (client_version="
+              << ctrl.client_version() << ")...\n";
     if (!ctrl.connect_and_handshake(proto::build_9240::kControlHost, proto::build_9240::kControlPort, 10, &err)) {
         std::cerr << "[handshake] FAIL: " << err << "\n";
         return 1;
@@ -114,25 +126,26 @@ int cmd_test_handshake() {
               << ctrl.session_key().size() << " bytes).\n";
 
     SavedSession guest = SavedSession::load_or_init();
-    guest.phone_uid.clear();
-    guest.token.clear();
-    auto r1 = ctrl.auth_init(guest, &err);
+    auto r1 = ctrl.auth_init(guest, &err, /*force_guest=*/true);
     if (!r1) {
         std::cerr << "[handshake] Stateful RC4 RPC(95537) failed: " << err << "\n";
         return 1;
     }
-    std::cout << "[handshake] Stateful RC4 RPC #1 (cmd=95537) decrypted JSON: " << r1->dump() << "\n";
-
-    JsonValue gl = JsonValue::object();
-    gl["dummy"] = "dummy";
-    gl["list_timestamp"] = 0;
-    gl["launch_flag"] = 1;
-    auto r2 = ctrl.call_rpc(proto::build_9240::kCmdGetGameList, gl, &err);
-    if (!r2) {
-        std::cerr << "[handshake] Stateful RC4 RPC(95539) failed: " << err << "\n";
+    int res1 = r1->find("result") ? static_cast<int>(r1->find("result")->as_int(-1)) : -1;
+    std::string region = r1->find("ip_region") ? r1->find("ip_region")->as_string() : "";
+    std::cout << "[handshake] RPC #1 cmd=95537 (guest AuthInit): result=" << res1
+              << (region.empty() ? "" : (" ip_region=" + region)) << "\n";
+    if (res1 != 0 && res1 != 200) {
+        std::cerr << "[handshake] Raw 95537 reply: " << r1->dump() << "\n";
         return 1;
     }
-    std::cout << "[handshake] Stateful RC4 RPC #2 (cmd=95539) decrypted JSON: " << r2->dump() << "\n";
+
+    auto games = ctrl.get_game_list(&err);
+    if (!games) {
+        std::cerr << "[handshake] RPC #2 cmd=95539 (GetGameList) failed: " << err << "\n";
+        return 1;
+    }
+    std::cout << "[handshake] RPC #2 cmd=95539 (GetGameList): OK! total_games=" << games->size() << "\n";
     return 0;
 }
 
@@ -270,6 +283,11 @@ int cmd_login_email(int argc, char** argv) {
         std::cerr << "[login-email] cmd=95554 failed: " << err << "\n";
         return 1;
     }
+    int res = login_resp->find("result") ? static_cast<int>(login_resp->find("result")->as_int(-1)) : -1;
+    if (res != 0 && res != 200) {
+        std::cerr << "[login-email] Server rejected login (result=" << res << "): " << login_resp->dump() << "\n";
+        return 1;
+    }
     update_session_from_login_json(session, *login_resp, vr.mobile);
     if (auto auth_resp = ctrl.auth_init(session)) {
         update_session_from_login_json(session, *auth_resp, session.phone_uid);
@@ -321,11 +339,13 @@ int cmd_games(int argc, char** argv) {
     std::size_t shown = 0;
     for (const auto& g : *games) {
         if (!search.empty()) {
-            std::string hay = to_lower(g.name + " " + g.subname + " " + g.search_key + " " + g.gid);
+            std::string hay = to_lower(g.name + " " + g.subname + " " + g.search_key + " " +
+                                       g.search_string + " " + g.gid);
             if (hay.find(search) == std::string::npos) continue;
         }
         std::cout << "gid=" << g.gid << "  name=\"" << g.name << "\"";
         if (!g.subname.empty()) std::cout << " (" << g.subname << ")";
+        if (!g.type.empty()) std::cout << " [" << g.type << "]";
         if (!g.default_sid.empty()) std::cout << "  default_sid=" << g.default_sid;
         std::cout << "\n";
         ++shown;
@@ -370,14 +390,18 @@ int cmd_nodes(int argc, char** argv) {
     std::string gid;
     std::string sid;
     bool raw = false;
+    bool all_types = false;
+    std::size_t limit = 30;
     for (int i = 2; i < argc; ++i) {
         std::string_view a = argv[i];
         if (a == "--gid" && i + 1 < argc) gid = argv[++i];
         else if (a == "--sid" && i + 1 < argc) sid = argv[++i];
         else if (a == "--raw") raw = true;
+        else if (a == "--all-types") all_types = true;
+        else if (a == "--limit" && i + 1 < argc) limit = static_cast<std::size_t>(std::strtoull(argv[++i], nullptr, 10));
     }
     if (gid.empty() || sid.empty()) {
-        std::cerr << "Usage: gearup-linux nodes --gid <gid> --sid <sid> [--raw]\n";
+        std::cerr << "Usage: gearup-linux nodes --gid <gid> --sid <sid> [--limit N] [--all-types] [--raw]\n";
         return 2;
     }
 
@@ -390,7 +414,8 @@ int cmd_nodes(int argc, char** argv) {
         return 1;
     }
 
-    auto res = ctrl.get_acc_nodes(session.phone_uid, gid, sid, "UTC+0", &err);
+    const std::string& uid = session.phone_uid.empty() ? session.mac_uid : session.phone_uid;
+    auto res = ctrl.get_acc_nodes(uid, gid, sid, "", &err, !all_types);
     if (!res) {
         std::cerr << "[nodes] " << err << "\n";
         return 1;
@@ -400,13 +425,19 @@ int cmd_nodes(int argc, char** argv) {
         return 0;
     }
     std::cout << "result=" << res->result_code << " default_udp=" << res->default_udp_port
-              << " nodes=" << res->nodes.size() << "\n";
-    for (std::size_t i = 0; i < res->nodes.size(); ++i) {
+              << " nodes=" << res->nodes.size()
+              << (all_types ? " (all types)" : " (tun2proxy sorted by rtt)") << "\n";
+    std::size_t show_count = (limit == 0 || limit > res->nodes.size()) ? res->nodes.size() : limit;
+    for (std::size_t i = 0; i < show_count; ++i) {
         const auto& n = res->nodes[i];
         std::cout << "[" << i << "] id=" << n.id << " name=\"" << n.name
                   << "\" type=" << n.type << " ip=" << n.ip
                   << " port=" << n.port << " udp=" << n.udp_port
-                  << " loc=" << n.location << " rtt=" << n.rtt << "\n";
+                  << " loc=\"" << n.location << "\" rtt=" << n.rtt << "\n";
+    }
+    if (show_count < res->nodes.size()) {
+        std::cout << "... showing " << show_count << " / " << res->nodes.size()
+                  << " (use --limit 0 to print all)\n";
     }
     return 0;
 }
@@ -457,6 +488,11 @@ int cmd_boost(int argc, char** argv) {
     uint16_t manual_port = 0;
     uint16_t manual_udp = 0;
     std::string manual_pass;
+    std::string manual_acc_id;
+    std::string zone_id;
+    std::string game_name;
+    std::string zone_name;
+    std::string server_name;
     TunnelConfig tc;
 
     for (int i = 2; i < argc; ++i) {
@@ -469,6 +505,11 @@ int cmd_boost(int argc, char** argv) {
         else if (a == "--node-port" && i + 1 < argc) { if (!parse_u16(argv[++i], manual_port)) return 2; }
         else if (a == "--node-udp-port" && i + 1 < argc) { if (!parse_u16(argv[++i], manual_udp)) return 2; }
         else if (a == "--node-pass" && i + 1 < argc) manual_pass = argv[++i];
+        else if (a == "--acc-id" && i + 1 < argc) manual_acc_id = argv[++i];
+        else if (a == "--zone-id" && i + 1 < argc) zone_id = argv[++i];
+        else if (a == "--game-name" && i + 1 < argc) game_name = argv[++i];
+        else if (a == "--zone-name" && i + 1 < argc) zone_name = argv[++i];
+        else if (a == "--server-name" && i + 1 < argc) server_name = argv[++i];
         else if (a == "--listen-tcp" && i + 1 < argc) { if (!parse_u16(argv[++i], tc.listen_tcp_port)) return 2; }
         else if (a == "--listen-udp" && i + 1 < argc) { if (!parse_u16(argv[++i], tc.listen_udp_port)) return 2; }
         else if (a == "--exit-on-stdin-eof") tc.exit_on_stdin_eof = true;
@@ -483,7 +524,7 @@ int cmd_boost(int argc, char** argv) {
     SavedSession session = SavedSession::load_or_init(session_file);
     ControlClient ctrl;
     std::string err;
-    if (!ensure_authenticated_control(ctrl, session, session_file, &err)) {
+    if (!ensure_authenticated_control(ctrl, session, session_file, &err, /*require_account=*/true)) {
         std::cerr << "[boost] " << err << "\n";
         return 1;
     }
@@ -491,16 +532,23 @@ int cmd_boost(int argc, char** argv) {
     RelayLoginParams lp;
     lp.username = session.phone_uid;
     lp.game_id = gid;
+    lp.zone_id = zone_id;
     lp.server_id = sid;
-    std::string acc_id;
+    lp.game_name = game_name;
+    lp.zone_name = zone_name;
+    lp.server_name = server_name;
+    std::string acc_id = manual_acc_id;
 
     if (!manual_ip.empty() && manual_port != 0) {
         lp.server_ip = manual_ip;
         lp.server_port = manual_port;
         lp.udp_port = manual_udp ? manual_udp : manual_port;
         lp.password = !manual_pass.empty() ? manual_pass : session.password;
+        std::cout << "[boost] Using pinned node id=" << (acc_id.empty() ? "(none)" : acc_id)
+                  << " " << lp.server_ip << ":" << lp.server_port
+                  << " (udp:" << lp.udp_port << ")\n";
     } else {
-        auto nodes = ctrl.get_acc_nodes(session.phone_uid, gid, sid, "UTC+0", &err);
+        auto nodes = ctrl.get_acc_nodes(session.phone_uid, gid, sid, "", &err, /*tun2proxy_only=*/true);
         if (!nodes || nodes->nodes.empty()) {
             std::cerr << "[boost] Failed to fetch relay nodes: "
                       << (err.empty() ? nodes->raw_json.dump() : err) << "\n";
@@ -516,11 +564,12 @@ int cmd_boost(int argc, char** argv) {
         lp.server_port = chosen.port;
         lp.udp_port = chosen.udp_port ? chosen.udp_port : chosen.port;
         lp.password = !chosen.password.empty() ? chosen.password : session.password;
-        lp.server_name = chosen.name;
+        if (lp.server_name.empty()) lp.server_name = chosen.name;
         acc_id = chosen.id;
         std::cout << "[boost] Selected node[" << node_idx << "] id=" << chosen.id
-                  << " name=\"" << chosen.name << "\" " << lp.server_ip << ":" << lp.server_port
-                  << " (udp:" << lp.udp_port << ")\n";
+                  << " name=\"" << chosen.name << "\" (" << chosen.location << ") "
+                  << lp.server_ip << ":" << lp.server_port
+                  << " (udp:" << lp.udp_port << ", rtt=" << chosen.rtt << "ms)\n";
     }
 
     if (!acc_id.empty()) {

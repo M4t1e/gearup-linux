@@ -33,7 +33,10 @@ struct GameEntry {
     std::string name;
     std::string subname;
     std::string search_key;
+    std::string search_string;
     std::string default_sid;
+    std::string type;
+    int64_t hot_weight = 0;
 };
 
 struct GameZone {
@@ -51,16 +54,23 @@ struct RelayNode {
     std::string ip;
     uint16_t port = 0;
     uint16_t tls_port = 0;
+    uint16_t quic_port = 0;
     uint16_t udp_port = 0;
     std::string password;
+    std::string ingress_name;
+    std::string egress_name;
     std::string location;
     int64_t rtt = -1;
     int64_t weight = 0;
+    int64_t online = 0;
+    int64_t total = 0;
+    int64_t vip = 0;
 };
 
 struct NodesResult {
     int result_code = -1;
     std::string shared_password;
+    std::string acc_token;
     uint16_t default_udp_port = 0;
     std::vector<RelayNode> nodes;
     JsonValue raw_json;
@@ -68,11 +78,17 @@ struct NodesResult {
 
 class ControlClient {
 public:
-    ControlClient() = default;
+    ControlClient();
     ~ControlClient();
 
     ControlClient(const ControlClient&) = delete;
     ControlClient& operator=(const ControlClient&) = delete;
+
+    static int32_t default_client_version() noexcept;
+    static std::string local_timezone_hours_string();
+
+    void set_client_version(int32_t ver) noexcept { client_version_ = ver; }
+    int32_t client_version() const noexcept { return client_version_; }
 
     // Connects TCP to glg.booster.gearupportal.com:8764 and performs RSA-512 -> Stateful RC4 handshake.
     bool connect_and_handshake(std::string_view host = proto::build_9240::kControlHost,
@@ -82,6 +98,8 @@ public:
 
     void close() noexcept;
     bool connected() const noexcept { return fd_ >= 0 && rc4_tx_.initialized(); }
+    bool auth_initialized() const noexcept { return auth_initialized_; }
+    const std::string& ip_region() const noexcept { return ip_region_; }
     const std::vector<uint8_t>& session_key() const noexcept { return rc4_key_; }
 
     // Sends an RC4-encrypted ControlPacket JSON RPC and decodes the matching reply JSON.
@@ -90,8 +108,13 @@ public:
                                       std::string* err = nullptr,
                                       int32_t* out_reply_cmd = nullptr);
 
-    // High-level Control Plane RPCs (build 9240).
-    std::optional<JsonValue> auth_init(const SavedSession& session, std::string* err = nullptr);
+    // High-level Control Plane RPCs (build 9240 RE, v9300 live-verified).
+    // When force_guest=true or session has no phone_uid/token, performs guest init (skip=true, id=mac_uid).
+    std::optional<JsonValue> auth_init(const SavedSession& session,
+                                       std::string* err = nullptr,
+                                       bool force_guest = false);
+    // Automatically performs guest auth_init(95537) first if needed, then sends cmd=95554
+    // (retrying once with force="true" on result=409).
     std::optional<JsonValue> login_authcode(std::string_view phone_uid,
                                             std::string_view auth_code,
                                             const SavedSession& session,
@@ -104,8 +127,9 @@ public:
     std::optional<NodesResult> get_acc_nodes(std::string_view uid,
                                              std::string_view gid,
                                              std::string_view sid,
-                                             std::string_view time_zone = "UTC+0",
-                                             std::string* err = nullptr);
+                                             std::string_view time_zone = "",
+                                             std::string* err = nullptr,
+                                             bool tun2proxy_only = true);
     std::optional<JsonValue> acc_control(std::string_view gid,
                                          std::string_view sid,
                                          std::string_view acc_id,
@@ -113,7 +137,10 @@ public:
 
 private:
     int fd_ = -1;
+    int32_t client_version_ = proto::build_9240::kClientVersion;
     int32_t next_context_ = 1;
+    bool auth_initialized_ = false;
+    std::string ip_region_;
     std::vector<uint8_t> rc4_key_;
     crypto::StatefulRc4 rc4_tx_;
     crypto::StatefulRc4 rc4_rx_;

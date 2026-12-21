@@ -32,6 +32,7 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -88,7 +89,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     pages_->setCurrentIndex(logged_in ? 1 : 0);
     back_to_dash_btn_->setVisible(logged_in);
 
-    appendLog("[ui] GearUP Linux GUI готов (протокол build 9240).");
+    appendLog(QString("[ui] GearUP Linux GUI готов (протокол v%1, RE build %2).")
+                  .arg(ControlClient::default_client_version())
+                  .arg(proto::build_9240::kBinaryProvenanceVersion));
     if (logged_in) {
         appendLog("[ui] Найдена сохранённая сессия, загружаю список игр...");
         onRefreshGames();
@@ -187,7 +190,10 @@ void MainWindow::setupUi() {
     titleCol->setSpacing(2);
     auto* titleLbl = new QLabel("GearUP Linux", headerFrame);
     titleLbl->setObjectName("appTitle");
-    auto* subLbl = new QLabel("Нативный C++20 клиент • протокол PC 2.59.0 (build 9240)", headerFrame);
+    auto* subLbl = new QLabel(
+        QString("Нативный C++20 клиент • протокол GearUP PC (v%1)")
+            .arg(ControlClient::default_client_version()),
+        headerFrame);
     subLbl->setObjectName("mutedLabel");
     titleCol->addWidget(titleLbl);
     titleCol->addWidget(subLbl);
@@ -709,17 +715,30 @@ void MainWindow::appendLog(const QString& line) {
 
 void MainWindow::onTestHandshake() {
     test_conn_btn_->setEnabled(false);
-    appendLog("[test] Проверяю RSA-512 -> RC4 хендшейк с glg.booster.gearupportal.com:8764...");
-    runInBackground([this]() {
+    appendLog("[test] Проверяю RSA-512 -> RC4 -> AuthInit(95537) с glg.booster.gearupportal.com:8764...");
+    SavedSession snap = session_;
+    runInBackground([this, snap]() {
         ControlClient ctrl;
         std::string err;
         bool ok = ctrl.connect_and_handshake(
             proto::build_9240::kControlHost, proto::build_9240::kControlPort, 10, &err);
-        QString msg = ok
-                          ? QString("[test] OK! Получен 16-байтный RC4 ключ от %1:%2.")
-                                .arg(QString::fromUtf8(proto::build_9240::kControlHost.data()))
-                                .arg(proto::build_9240::kControlPort)
-                          : QString("[test] Ошибка: %1").arg(QString::fromStdString(err));
+        QString msg;
+        if (!ok) {
+            msg = QString("[test] Ошибка handshake: %1").arg(QString::fromStdString(err));
+        } else {
+            auto r = ctrl.auth_init(snap, &err, /*force_guest=*/true);
+            if (!r) {
+                msg = QString("[test] Handshake OK, но AuthInit(95537) ошибка: %1")
+                          .arg(QString::fromStdString(err));
+            } else {
+                int code = r->find("result") ? static_cast<int>(r->find("result")->as_int(-1)) : -1;
+                QString reg = r->find("ip_region") ? QString::fromStdString(r->find("ip_region")->as_string()) : "?";
+                msg = QString("[test] OK! RC4 ключ получен, AuthInit(95537) -> result=%1 (регион %2, ver=%3).")
+                          .arg(code)
+                          .arg(reg)
+                          .arg(ctrl.client_version());
+            }
+        }
         QMetaObject::invokeMethod(this, [this, msg]() {
             appendLog(msg);
             test_conn_btn_->setEnabled(true);
@@ -908,7 +927,18 @@ void MainWindow::onVerifyEmailCode() {
         if (!resp) {
             QMetaObject::invokeMethod(this, [this, err]() {
                 email_login_btn_->setEnabled(true);
-                oauth_status_label_->setText("Login fail: " + QString::fromStdString(err));
+                oauth_status_label_->setText("Ошибка входа: " + QString::fromStdString(err));
+                appendLog("[email] cmd=95554 fail: " + QString::fromStdString(err));
+            }, Qt::QueuedConnection);
+            return;
+        }
+        int res = resp->find("result") ? static_cast<int>(resp->find("result")->as_int(-1)) : -1;
+        if (res != 0 && res != 200) {
+            std::string raw = resp->dump();
+            QMetaObject::invokeMethod(this, [this, res, raw]() {
+                email_login_btn_->setEnabled(true);
+                oauth_status_label_->setText(QString("Сервер отклонил вход (result=%1)").arg(res));
+                appendLog("[email] Rejected: " + QString::fromStdString(raw));
             }, Qt::QueuedConnection);
             return;
         }
@@ -1006,10 +1036,11 @@ void MainWindow::repopulateGameList() {
         QString name = QString::fromStdString(g.name);
         QString sub = QString::fromStdString(g.subname);
         QString skey = QString::fromStdString(g.search_key);
+        QString sstr = QString::fromStdString(g.search_string);
         QString gid = QString::fromStdString(g.gid);
 
         if (!q.isEmpty()) {
-            QString hay = (name + " " + sub + " " + skey + " " + gid).toLower();
+            QString hay = (name + " " + sub + " " + skey + " " + sstr + " " + gid).toLower();
             if (!hay.contains(q)) continue;
         }
         QString label = sub.isEmpty() ? name : QString("%1 (%2)").arg(name, sub);
@@ -1122,8 +1153,9 @@ void MainWindow::onRefreshNodes() {
             }, Qt::QueuedConnection);
             return;
         }
-        auto res = ctrl.get_acc_nodes(snap.phone_uid, gid_s, sid_s, "UTC+0", &err);
-        QMetaObject::invokeMethod(this, [this, req_id, res, err]() {
+        auto res = ctrl.get_acc_nodes(snap.phone_uid, gid_s, sid_s, "", &err, /*tun2proxy_only=*/true);
+        std::string region = ctrl.ip_region();
+        QMetaObject::invokeMethod(this, [this, req_id, res, region, err]() {
             if (req_id != active_node_req_.load()) return;
             node_combo_->clear();
             current_nodes_.clear();
@@ -1132,17 +1164,30 @@ void MainWindow::onRefreshNodes() {
                 appendLog("[nodes] Не удалось получить ноды: " + QString::fromStdString(err));
                 return;
             }
+            const std::string reg_suffix = region.empty() ? std::string() : (", " + region);
+            auto is_local_ingress = [&](const RelayNode& n) {
+                return !reg_suffix.empty() && n.ingress_name.size() >= reg_suffix.size() &&
+                       n.ingress_name.compare(n.ingress_name.size() - reg_suffix.size(),
+                                              reg_suffix.size(), reg_suffix) == 0;
+            };
             current_nodes_ = res->nodes;
+            std::stable_sort(current_nodes_.begin(), current_nodes_.end(),
+                             [&](const RelayNode& a, const RelayNode& b) {
+                                 return is_local_ingress(a) > is_local_ingress(b);
+                             });
             for (std::size_t i = 0; i < current_nodes_.size(); ++i) {
                 const auto& n = current_nodes_[i];
-                QString txt = QString("[#%1] %2").arg(i).arg(
+                QString prefix = is_local_ingress(n) ? "★ " : "";
+                QString txt = QString("%1[#%2] %3").arg(prefix).arg(i).arg(
                     QString::fromStdString(n.name.empty() ? n.ip : n.name));
                 if (!n.location.empty()) txt += QString(" (%1)").arg(QString::fromStdString(n.location));
-                txt += QString(" • %1:%2").arg(QString::fromStdString(n.ip)).arg(n.port);
                 if (n.rtt >= 0) txt += QString(" • %1 ms").arg(n.rtt);
+                txt += QString(" • %1:%2").arg(QString::fromStdString(n.ip)).arg(n.port);
                 node_combo_->addItem(txt, static_cast<int>(i));
             }
-            appendLog(QString("[nodes] Доступно нод: %1").arg(current_nodes_.size()));
+            appendLog(QString("[nodes] Загружено tun2proxy-нод: %1 (регион входа: %2)")
+                          .arg(current_nodes_.size())
+                          .arg(region.empty() ? QString("auto") : QString::fromStdString(region)));
             boost_btn_->setEnabled(true);
         }, Qt::QueuedConnection);
     });
@@ -1220,6 +1265,26 @@ void MainWindow::onToggleBoost() {
         "--tcp-port", "19800",
         "--udp-port", "19801",
     };
+
+    if (static_cast<std::size_t>(node_idx) < current_nodes_.size()) {
+        const auto& n = current_nodes_[static_cast<std::size_t>(node_idx)];
+        args << "--node-ip" << QString::fromStdString(n.ip)
+             << "--node-port" << QString::number(n.port)
+             << "--node-udp-port" << QString::number(n.udp_port ? n.udp_port : n.port);
+        if (!n.id.empty()) {
+            args << "--acc-id" << QString::fromStdString(n.id);
+        }
+    }
+    if (!selected_game_name_.empty()) {
+        args << "--game-name" << QString::fromStdString(selected_game_name_);
+    }
+    int zone_idx = zone_combo_->currentIndex();
+    if (zone_idx >= 0 && static_cast<std::size_t>(zone_idx) < current_zones_.size()) {
+        const auto& z = current_zones_[static_cast<std::size_t>(zone_idx)];
+        if (!z.zid.empty()) args << "--zone-id" << QString::fromStdString(z.zid);
+        if (!z.zone_name.empty()) args << "--zone-name" << QString::fromStdString(z.zone_name);
+        if (!z.server_name.empty()) args << "--server-name" << QString::fromStdString(z.server_name);
+    }
 
     setBoostUiState("запрос прав администратора (pkexec)...", false, true);
     appendLog("[boost] Запускаю pkexec для настройки TPROXY и подключения к ноде...");

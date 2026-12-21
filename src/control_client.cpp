@@ -8,11 +8,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -132,8 +134,31 @@ bool SavedSession::save(const std::string& path, std::string* err) const {
     return true;
 }
 
+ControlClient::ControlClient() : client_version_(default_client_version()) {}
+
 ControlClient::~ControlClient() {
     close();
+}
+
+int32_t ControlClient::default_client_version() noexcept {
+    if (const char* env = std::getenv("GEARUP_CLIENT_VERSION"); env && env[0] != '\0') {
+        char* end = nullptr;
+        long v = std::strtol(env, &end, 10);
+        if (end && *end == '\0' && v >= 1000 && v <= 999999) {
+            return static_cast<int32_t>(v);
+        }
+    }
+    return proto::build_9240::kClientVersion;
+}
+
+std::string ControlClient::local_timezone_hours_string() {
+    std::time_t now = std::time(nullptr);
+    std::tm lt{};
+    if (::localtime_r(&now, &lt) != nullptr) {
+        long hours = lt.tm_gmtoff / 3600;
+        return std::to_string(hours);
+    }
+    return "0";
 }
 
 void ControlClient::close() noexcept {
@@ -145,6 +170,8 @@ void ControlClient::close() noexcept {
     rc4_tx_ = crypto::StatefulRc4{};
     rc4_rx_ = crypto::StatefulRc4{};
     next_context_ = 1;
+    auth_initialized_ = false;
+    ip_region_.clear();
 }
 
 bool ControlClient::send_all(std::span<const uint8_t> data, std::string* err) {
@@ -264,7 +291,8 @@ bool ControlClient::connect_and_handshake(std::string_view host,
 
     proto::ControlPacket req;
     req.command = proto::build_9240::kCmdHandshake;
-    req.version = proto::build_9240::kClientVersion;
+    req.version = client_version_;
+    req.compress = 0;
     req.body = rsa->build_gearup_pubkey_body();
 
     auto framed = proto::frame_u32be(proto::encode_control_packet(req));
@@ -318,7 +346,7 @@ std::optional<JsonValue> ControlClient::call_rpc(int32_t command,
     proto::ControlPacket req;
     req.command = command;
     req.context = next_context_++;
-    req.version = proto::build_9240::kClientVersion;
+    req.version = client_version_;
     req.compress = 0;
     req.body = std::move(enc_body);
 
@@ -356,48 +384,101 @@ std::optional<JsonValue> ControlClient::call_rpc(int32_t command,
     return parsed;
 }
 
-std::optional<JsonValue> ControlClient::auth_init(const SavedSession& session, std::string* err) {
-    // Matches MakeAuthJson @ gearup_booster.exe 0x5cf630
+std::optional<JsonValue> ControlClient::auth_init(const SavedSession& session,
+                                                  std::string* err,
+                                                  bool force_guest) {
+    // Matches MakeAuthJson @ gearup_booster.exe 0x5cf630..0x5d00d0:
+    // - "skip" and "token" are mutually exclusive (0x5cfb72..0x5cfc3d).
+    // - "code" is omitted when empty (0x5cfade).
+    // - os_ver = major*100 + minor (1000 for Win10), os_lang = Windows LANGID int (1033),
+    //   time_zone = integer hours string ("3"), ie = "11", channel = "".
+    const bool is_guest = force_guest || session.phone_uid.empty() || session.token.empty();
+    const std::string mac = session.mac_uid.empty() ? "00-00-00-00-00-00" : session.mac_uid;
+
     JsonValue body = JsonValue::object();
-    body["id"] = session.phone_uid;
+    body["id"] = is_guest ? mac : session.phone_uid;
     body["machine"] = session.machine_id;
     body["lang"] = "en";
     body["gclid"] = "";
-    body["mac"] = session.mac_uid;
-    body["code"] = "";
-    body["skip"] = false;
-    body["token"] = session.token;
-    body["check_version"] = false;
-    body["os_ver"] = 10;
+    body["mac"] = mac;
+    if (is_guest) {
+        body["skip"] = true;
+    } else {
+        body["token"] = session.token;
+    }
+    body["check_version"] = is_guest;
+    body["os_ver"] = 1000;
     body["os_bit"] = 64;
-    body["os_lang"] = "en-US";
-    body["time_zone"] = "UTC+0";
-    body["channel"] = "official";
+    body["os_lang"] = 1033;
+    body["time_zone"] = local_timezone_hours_string();
+    body["ie"] = "11";
+    body["channel"] = "";
     body["appsflyer_id"] = "";
-    return call_rpc(proto::build_9240::kCmdAuthInit, body, err);
+
+    auto resp = call_rpc(proto::build_9240::kCmdAuthInit, body, err);
+    if (resp) {
+        int res = resp->find("result") ? static_cast<int>(resp->find("result")->as_int(-1)) : -1;
+        if (res == 0 || res == 200) {
+            auth_initialized_ = true;
+            if (auto* v = resp->find("ip_region"); v && !v->as_string().empty()) {
+                ip_region_ = v->as_string();
+            }
+        }
+    }
+    return resp;
 }
 
 std::optional<JsonValue> ControlClient::login_authcode(std::string_view phone_uid,
                                                        std::string_view auth_code,
                                                        const SavedSession& session,
                                                        std::string* err) {
-    // Matches cmd=95554 Login @ gearup_booster.exe 0x5d0600
-    JsonValue body = JsonValue::object();
-    body["phone_uid"] = std::string(phone_uid);
-    body["auth_code"] = std::string(auth_code);
-    body["mac_uid"] = session.mac_uid;
-    body["machine"] = session.machine_id;
-    body["force"] = "true";
-    return call_rpc(proto::build_9240::kCmdLogin, body, err);
+    // Control Plane rejects cmd=95554 with result=405 unless cmd=95537 (guest AuthInit) succeeded
+    // on this TCP session first (verified live & matches auth_form_v40.cpp startup sequence).
+    if (!auth_initialized_) {
+        auto init_resp = auth_init(session, err, /*force_guest=*/true);
+        if (!init_resp) return std::nullopt;
+        int init_res = init_resp->find("result") ? static_cast<int>(init_resp->find("result")->as_int(-1)) : -1;
+        if (init_res != 0 && init_res != 200) {
+            if (err) {
+                *err = "guest auth_init(95537) before login failed (result=" +
+                       std::to_string(init_res) + ", client_version=" +
+                       std::to_string(client_version_) + "): " + init_resp->dump();
+            }
+            return std::nullopt;
+        }
+    }
+
+    // Matches MakeLoginJson @ gearup_booster.exe 0x5d0600..0x5d08eb & login_form_v40.cpp @ 0x47d944.
+    // First attempt omits "force"; on result=409 (active on another device, 0x47a63c), retry with force="true".
+    auto send_login = [&](bool force) -> std::optional<JsonValue> {
+        JsonValue body = JsonValue::object();
+        body["phone_uid"] = std::string(phone_uid);
+        body["auth_code"] = std::string(auth_code);
+        body["mac_uid"] = session.mac_uid.empty() ? "00-00-00-00-00-00" : session.mac_uid;
+        body["machine"] = session.machine_id;
+        if (force) {
+            body["force"] = "true";
+        }
+        return call_rpc(proto::build_9240::kCmdLogin, body, err);
+    };
+
+    auto resp = send_login(false);
+    if (!resp) return std::nullopt;
+    int res = resp->find("result") ? static_cast<int>(resp->find("result")->as_int(-1)) : -1;
+    if (res == 409) {
+        resp = send_login(true);
+    }
+    return resp;
 }
 
 std::optional<std::vector<GameEntry>> ControlClient::get_game_list(std::string* err,
                                                                    JsonValue* raw_out) {
-    // Matches cmd=95539 GetGameList @ gearup_booster.exe 0x5d00e0
+    // Matches cmd=95539 GetGameList @ gearup_booster.exe 0x5d00e0:
+    // list_timestamp MUST be a string (0x76bd20) and launch_flag MUST be a bool (0x76bd90).
     JsonValue req = JsonValue::object();
     req["dummy"] = "dummy";
-    req["list_timestamp"] = 0;
-    req["launch_flag"] = 1;
+    req["list_timestamp"] = "";
+    req["launch_flag"] = true;
 
     auto resp = call_rpc(proto::build_9240::kCmdGetGameList, req, err);
     if (!resp) return std::nullopt;
@@ -411,6 +492,7 @@ std::optional<std::vector<GameEntry>> ControlClient::get_game_list(std::string* 
 
     std::vector<GameEntry> games;
     if (const auto* arr = resp->find("array"); arr && arr->is_array()) {
+        games.reserve(arr->as_array().size());
         for (const auto& item : arr->as_array()) {
             if (!item.is_object()) continue;
             GameEntry g;
@@ -418,10 +500,22 @@ std::optional<std::vector<GameEntry>> ControlClient::get_game_list(std::string* 
             if (auto* v = item.find("name")) g.name = v->as_string();
             if (auto* v = item.find("subname")) g.subname = v->as_string();
             if (auto* v = item.find("search_key")) g.search_key = v->as_string();
+            if (auto* v = item.find("search_string")) g.search_string = v->as_string();
             if (auto* v = item.find("default_game_server_id")) g.default_sid = v->as_string();
+            if (auto* v = item.find("type")) g.type = v->as_string();
+            if (auto* v = item.find("hot_weight")) g.hot_weight = v->as_int(0);
             if (!g.gid.empty()) games.push_back(std::move(g));
         }
     }
+
+    // Prioritize PC ("client") games sorted by hot_weight descending so popular PC games appear first.
+    std::stable_sort(games.begin(), games.end(), [](const GameEntry& a, const GameEntry& b) {
+        bool a_pc = (a.type == "client");
+        bool b_pc = (b.type == "client");
+        if (a_pc != b_pc) return a_pc > b_pc;
+        if (a.hot_weight != b.hot_weight) return a.hot_weight > b.hot_weight;
+        return a.name < b.name;
+    });
     return games;
 }
 
@@ -476,14 +570,16 @@ std::optional<NodesResult> ControlClient::get_acc_nodes(std::string_view uid,
                                                         std::string_view gid,
                                                         std::string_view sid,
                                                         std::string_view time_zone,
-                                                        std::string* err) {
-    // Matches cmd=95541 GetAccNodes @ gearup_booster.exe 0x5d08f0 & parser 0x5df180..0x5e0f00
+                                                        std::string* err,
+                                                        bool tun2proxy_only) {
+    // Matches cmd=95541 GetAccNodes @ gearup_booster.exe 0x5d08f0..0x5d0c9e:
+    // platform_config is an optional object map populated only when per-platform ints exist
+    // (sending a string causes {"result":500}; omitting it matches 0x5d0b80..0x5d0c21).
     JsonValue req = JsonValue::object();
     req["uid"] = std::string(uid);
     req["gid"] = std::string(gid);
     req["sid"] = std::string(sid);
-    req["time_zone"] = std::string(time_zone);
-    req["platform_config"] = "pc";
+    req["time_zone"] = time_zone.empty() ? local_timezone_hours_string() : std::string(time_zone);
 
     auto resp = call_rpc(proto::build_9240::kCmdGetAccNodes, req, err);
     if (!resp) return std::nullopt;
@@ -492,9 +588,13 @@ std::optional<NodesResult> ControlClient::get_acc_nodes(std::string_view uid,
     out.raw_json = *resp;
     out.result_code = resp->find("result") ? static_cast<int>(resp->find("result")->as_int(-1)) : -1;
     if (auto* v = resp->find("password")) out.shared_password = v->as_string();
+    if (auto* v = resp->find("acc_token")) out.acc_token = v->as_string();
     out.default_udp_port = parse_port_value(resp->find("udp"));
 
+    std::vector<RelayNode> all_nodes;
+    std::vector<RelayNode> t2p_nodes;
     if (const auto* arr = resp->find("array"); arr && arr->is_array()) {
+        all_nodes.reserve(arr->as_array().size());
         for (const auto& item : arr->as_array()) {
             if (!item.is_object()) continue;
             RelayNode n;
@@ -504,6 +604,7 @@ std::optional<NodesResult> ControlClient::get_acc_nodes(std::string_view uid,
             if (auto* v = item.find("ip")) n.ip = v->as_string();
             n.port = parse_port_value(item.find("port"));
             n.tls_port = parse_port_value(item.find("tls_port"));
+            n.quic_port = parse_port_value(item.find("quic_port"));
             n.udp_port = parse_port_value(item.find("udp"));
             if (n.udp_port == 0) n.udp_port = out.default_udp_port ? out.default_udp_port : n.port;
             if (auto* v = item.find("password"); v && !v->as_string().empty()) {
@@ -511,11 +612,51 @@ std::optional<NodesResult> ControlClient::get_acc_nodes(std::string_view uid,
             } else {
                 n.password = out.shared_password;
             }
+            if (auto* v = item.find("ingress_name")) n.ingress_name = v->as_string();
+            if (auto* v = item.find("egress_name")) n.egress_name = v->as_string();
             if (auto* v = item.find("location")) n.location = v->as_string();
+            if (n.location.empty()) {
+                if (!n.ingress_name.empty() && n.ingress_name != "Auto" && !n.egress_name.empty()) {
+                    n.location = n.ingress_name + " -> " + n.egress_name;
+                } else if (!n.egress_name.empty()) {
+                    n.location = n.egress_name;
+                } else {
+                    n.location = n.ingress_name;
+                }
+            }
             if (auto* v = item.find("rtt")) n.rtt = v->as_int(-1);
             if (auto* v = item.find("weight")) n.weight = v->as_int(0);
-            if (!n.ip.empty()) out.nodes.push_back(std::move(n));
+            if (auto* v = item.find("online")) n.online = v->as_int(0);
+            if (auto* v = item.find("total")) n.total = v->as_int(0);
+            if (auto* v = item.find("vip")) n.vip = v->as_int(0);
+            if (!n.ip.empty() && n.port != 0) {
+                if (n.type == "tun2proxy") {
+                    t2p_nodes.push_back(n);
+                }
+                all_nodes.push_back(std::move(n));
+            }
         }
+    }
+
+    auto sort_nodes = [](std::vector<RelayNode>& vec) {
+        std::sort(vec.begin(), vec.end(), [](const RelayNode& a, const RelayNode& b) {
+            bool a_t2p = (a.type == "tun2proxy");
+            bool b_t2p = (b.type == "tun2proxy");
+            if (a_t2p != b_t2p) return a_t2p > b_t2p;
+            int64_t ra = (a.rtt >= 0) ? a.rtt : 999999;
+            int64_t rb = (b.rtt >= 0) ? b.rtt : 999999;
+            if (ra != rb) return ra < rb;
+            if (a.weight != b.weight) return a.weight > b.weight;
+            return a.id < b.id;
+        });
+    };
+
+    if (tun2proxy_only && !t2p_nodes.empty()) {
+        sort_nodes(t2p_nodes);
+        out.nodes = std::move(t2p_nodes);
+    } else {
+        sort_nodes(all_nodes);
+        out.nodes = std::move(all_nodes);
     }
     return out;
 }

@@ -12,6 +12,14 @@ TPROXY_SCRIPT=""
 GID_VAL=""
 SID_VAL=""
 NODE_INDEX="0"
+NODE_IP=""
+NODE_PORT=""
+NODE_UDP_PORT=""
+ACC_ID=""
+ZONE_ID=""
+GAME_NAME=""
+ZONE_NAME=""
+SERVER_NAME=""
 TCP_PORT="19800"
 UDP_PORT="19801"
 VERBOSE="0"
@@ -25,6 +33,14 @@ while [[ $# -gt 0 ]]; do
         --gid) GID_VAL="$2"; shift 2 ;;
         --sid) SID_VAL="$2"; shift 2 ;;
         --node-index) NODE_INDEX="$2"; shift 2 ;;
+        --node-ip) NODE_IP="$2"; shift 2 ;;
+        --node-port) NODE_PORT="$2"; shift 2 ;;
+        --node-udp-port) NODE_UDP_PORT="$2"; shift 2 ;;
+        --acc-id) ACC_ID="$2"; shift 2 ;;
+        --zone-id) ZONE_ID="$2"; shift 2 ;;
+        --game-name) GAME_NAME="$2"; shift 2 ;;
+        --zone-name) ZONE_NAME="$2"; shift 2 ;;
+        --server-name) SERVER_NAME="$2"; shift 2 ;;
         --tcp-port) TCP_PORT="$2"; shift 2 ;;
         --udp-port) UDP_PORT="$2"; shift 2 ;;
         --verbose) VERBOSE="1"; shift ;;
@@ -70,6 +86,30 @@ ARGS=(
 )
 if [[ -n "${SESSION_FILE}" ]]; then
     ARGS+=(--session-file "${SESSION_FILE}")
+fi
+if [[ -n "${NODE_IP}" ]]; then
+    ARGS+=(--node-ip "${NODE_IP}")
+fi
+if [[ -n "${NODE_PORT}" ]]; then
+    ARGS+=(--node-port "${NODE_PORT}")
+fi
+if [[ -n "${NODE_UDP_PORT}" ]]; then
+    ARGS+=(--node-udp-port "${NODE_UDP_PORT}")
+fi
+if [[ -n "${ACC_ID}" ]]; then
+    ARGS+=(--acc-id "${ACC_ID}")
+fi
+if [[ -n "${ZONE_ID}" ]]; then
+    ARGS+=(--zone-id "${ZONE_ID}")
+fi
+if [[ -n "${GAME_NAME}" ]]; then
+    ARGS+=(--game-name "${GAME_NAME}")
+fi
+if [[ -n "${ZONE_NAME}" ]]; then
+    ARGS+=(--zone-name "${ZONE_NAME}")
+fi
+if [[ -n "${SERVER_NAME}" ]]; then
+    ARGS+=(--server-name "${SERVER_NAME}")
 fi
 if [[ "${VERBOSE}" == "1" ]]; then
     ARGS+=(--verbose)
