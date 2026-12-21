@@ -1,0 +1,535 @@
+#include "control_client.hpp"
+
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <array>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+namespace gearup {
+
+namespace {
+
+std::string generate_hex_id(std::size_t nbytes) {
+    std::vector<uint8_t> buf(nbytes);
+    crypto::random_bytes(buf);
+    return crypto::to_hex(buf);
+}
+
+std::string generate_mac_string() {
+    std::array<uint8_t, 6> mac{};
+    crypto::random_bytes(mac);
+    mac[0] = static_cast<uint8_t>((mac[0] & 0xFEu) | 0x02u);  // locally administered unicast
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%02X-%02X-%02X-%02X-%02X-%02X",
+                  mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    return buf;
+}
+
+uint16_t parse_port_value(const JsonValue* v) {
+    if (!v) return 0;
+    int64_t p = v->as_int(0);
+    if (p <= 0 || p > 65535) return 0;
+    return static_cast<uint16_t>(p);
+}
+
+}  // namespace
+
+std::string SavedSession::default_path() {
+    const char* xdg = std::getenv("XDG_CONFIG_HOME");
+    std::filesystem::path base;
+    if (xdg && xdg[0] != '\0') {
+        base = std::filesystem::path(xdg);
+    } else {
+        const char* home = std::getenv("HOME");
+        base = home ? (std::filesystem::path(home) / ".config") : std::filesystem::path(".");
+    }
+    return (base / "gearup-linux" / "session.json").string();
+}
+
+SavedSession SavedSession::load_or_init(const std::string& path) {
+    SavedSession s;
+    std::ifstream ifs(path);
+    if (ifs) {
+        std::ostringstream ss;
+        ss << ifs.rdbuf();
+        if (auto j = JsonValue::parse(ss.str()); j && j->is_object()) {
+            if (auto* v = j->find("phone_uid")) s.phone_uid = v->as_string();
+            if (auto* v = j->find("token")) s.token = v->as_string();
+            if (auto* v = j->find("password")) s.password = v->as_string();
+            if (auto* v = j->find("nickname")) s.nickname = v->as_string();
+            if (auto* v = j->find("email")) s.email = v->as_string();
+            if (auto* v = j->find("machine_id")) s.machine_id = v->as_string();
+            if (auto* v = j->find("mac_uid")) s.mac_uid = v->as_string();
+            if (auto* v = j->find("vip")) s.vip = v->as_int();
+            if (auto* v = j->find("expire_time")) s.expire_time = v->as_int();
+        }
+    }
+    if (s.machine_id.empty()) {
+        s.machine_id = generate_hex_id(16);
+    }
+    if (s.mac_uid.empty()) {
+        s.mac_uid = generate_mac_string();
+    }
+    return s;
+}
+
+bool SavedSession::save(const std::string& path, std::string* err) const {
+    std::error_code ec;
+    std::filesystem::path p(path);
+    if (p.has_parent_path()) {
+        std::filesystem::create_directories(p.parent_path(), ec);
+        if (ec) {
+            if (err) *err = "Failed to create config dir: " + ec.message();
+            return false;
+        }
+        ::chmod(p.parent_path().c_str(), 0700);
+    }
+
+    JsonValue j = JsonValue::object();
+    j["phone_uid"] = phone_uid;
+    j["token"] = token;
+    j["password"] = password;
+    j["nickname"] = nickname;
+    j["email"] = email;
+    j["machine_id"] = machine_id;
+    j["mac_uid"] = mac_uid;
+    j["vip"] = vip;
+    j["expire_time"] = expire_time;
+
+    std::string tmp = path + ".tmp";
+    {
+        std::ofstream ofs(tmp, std::ios::trunc);
+        if (!ofs) {
+            if (err) *err = "Failed to write " + tmp;
+            return false;
+        }
+        ofs << j.dump(2) << "\n";
+        ofs.flush();
+        if (!ofs) {
+            if (err) *err = "Failed to flush " + tmp;
+            return false;
+        }
+    }
+    ::chmod(tmp.c_str(), 0600);
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) {
+        if (err) *err = "Failed to rename session file: " + ec.message();
+        return false;
+    }
+    ::chmod(path.c_str(), 0600);
+    return true;
+}
+
+ControlClient::~ControlClient() {
+    close();
+}
+
+void ControlClient::close() noexcept {
+    if (fd_ >= 0) {
+        ::close(fd_);
+        fd_ = -1;
+    }
+    rc4_key_.clear();
+    rc4_tx_ = crypto::StatefulRc4{};
+    rc4_rx_ = crypto::StatefulRc4{};
+    next_context_ = 1;
+}
+
+bool ControlClient::send_all(std::span<const uint8_t> data, std::string* err) {
+    std::size_t sent = 0;
+    while (sent < data.size()) {
+        ssize_t n = ::send(fd_, data.data() + sent, data.size() - sent, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (err) *err = std::string("send failed: ") + std::strerror(errno);
+            return false;
+        }
+        if (n == 0) {
+            if (err) *err = "send returned 0 (connection closed)";
+            return false;
+        }
+        sent += static_cast<std::size_t>(n);
+    }
+    return true;
+}
+
+bool ControlClient::recv_exact(std::span<uint8_t> data, std::string* err) {
+    std::size_t got = 0;
+    while (got < data.size()) {
+        ssize_t n = ::recv(fd_, data.data() + got, data.size() - got, 0);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (err) *err = std::string("recv failed: ") + std::strerror(errno);
+            return false;
+        }
+        if (n == 0) {
+            if (err) *err = "peer closed connection";
+            return false;
+        }
+        got += static_cast<std::size_t>(n);
+    }
+    return true;
+}
+
+std::optional<proto::ControlPacket> ControlClient::recv_packet(std::string* err) {
+    uint32_t len_be = 0;
+    if (!recv_exact(std::span<uint8_t>(reinterpret_cast<uint8_t*>(&len_be), 4), err)) {
+        return std::nullopt;
+    }
+    uint32_t len = ntohl(len_be);
+    if (len == 0 || len > proto::build_9240::kMaxFrameBytes) {
+        if (err) *err = "invalid ControlPacket frame length: " + std::to_string(len);
+        return std::nullopt;
+    }
+    std::vector<uint8_t> wire(len);
+    if (!recv_exact(wire, err)) {
+        return std::nullopt;
+    }
+    auto pkt = proto::decode_control_packet(wire);
+    if (!pkt) {
+        if (err) *err = "failed to decode ControlPacket protobuf";
+        return std::nullopt;
+    }
+    return pkt;
+}
+
+bool ControlClient::connect_and_handshake(std::string_view host,
+                                          uint16_t port,
+                                          int timeout_sec,
+                                          std::string* err) {
+    close();
+
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* res = nullptr;
+    std::string host_s(host);
+    std::string port_s = std::to_string(port);
+    int gai = ::getaddrinfo(host_s.c_str(), port_s.c_str(), &hints, &res);
+    if (gai != 0 || !res) {
+        if (err) *err = std::string("getaddrinfo(") + host_s + "): " + ::gai_strerror(gai);
+        return false;
+    }
+
+    int sock = -1;
+    std::string last_err;
+    for (addrinfo* ai = res; ai != nullptr; ai = ai->ai_next) {
+        sock = ::socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC, ai->ai_protocol);
+        if (sock < 0) {
+            last_err = std::strerror(errno);
+            continue;
+        }
+        timeval tv{};
+        tv.tv_sec = timeout_sec;
+        tv.tv_usec = 0;
+        ::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        ::setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        int one = 1;
+        ::setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+
+        if (::connect(sock, ai->ai_addr, ai->ai_addrlen) == 0) {
+            break;
+        }
+        last_err = std::strerror(errno);
+        ::close(sock);
+        sock = -1;
+    }
+    ::freeaddrinfo(res);
+
+    if (sock < 0) {
+        if (err) *err = "connect to " + host_s + ":" + port_s + " failed: " + last_err;
+        return false;
+    }
+    fd_ = sock;
+
+    // Step 1: Generate 512-bit RSA keypair and send cmd=1 public key body.
+    auto rsa = crypto::Rsa512Keypair::generate();
+    if (!rsa) {
+        if (err) *err = "RSA-512 key generation failed";
+        close();
+        return false;
+    }
+
+    proto::ControlPacket req;
+    req.command = proto::build_9240::kCmdHandshake;
+    req.version = proto::build_9240::kClientVersion;
+    req.body = rsa->build_gearup_pubkey_body();
+
+    auto framed = proto::frame_u32be(proto::encode_control_packet(req));
+    if (!send_all(framed, err)) {
+        close();
+        return false;
+    }
+
+    // Step 2: Receive server cmd=1 reply containing 64-byte RSA PKCS#1 v1.5 encrypted RC4 key.
+    auto reply = recv_packet(err);
+    if (!reply) {
+        close();
+        return false;
+    }
+    if (reply->command != proto::build_9240::kCmdHandshake) {
+        if (err) *err = "unexpected handshake reply cmd=" + std::to_string(reply->command);
+        close();
+        return false;
+    }
+
+    auto key = rsa->decrypt_pkcs1_v15(reply->body);
+    if (!key || key->size() != 16) {
+        if (err) {
+            *err = "failed to decrypt 16-byte RC4 session key (cipher len=" +
+                   std::to_string(reply->body.size()) + ")";
+        }
+        close();
+        return false;
+    }
+
+    rc4_key_ = std::move(*key);
+    rc4_tx_.init(rc4_key_);
+    rc4_rx_.init(rc4_key_);
+    next_context_ = 1;
+    return true;
+}
+
+std::optional<JsonValue> ControlClient::call_rpc(int32_t command,
+                                                 const JsonValue& body,
+                                                 std::string* err,
+                                                 int32_t* out_reply_cmd) {
+    if (!connected()) {
+        if (err) *err = "ControlClient not connected";
+        return std::nullopt;
+    }
+
+    std::string json_str = body.dump();
+    std::vector<uint8_t> enc_body = rc4_tx_.process(
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(json_str.data()), json_str.size()));
+
+    proto::ControlPacket req;
+    req.command = command;
+    req.context = next_context_++;
+    req.version = proto::build_9240::kClientVersion;
+    req.compress = 0;
+    req.body = std::move(enc_body);
+
+    auto framed = proto::frame_u32be(proto::encode_control_packet(req));
+    if (!send_all(framed, err)) {
+        return std::nullopt;
+    }
+
+    auto reply = recv_packet(err);
+    if (!reply) {
+        return std::nullopt;
+    }
+    if (out_reply_cmd) *out_reply_cmd = reply->command;
+
+    std::vector<uint8_t> plain = rc4_rx_.process(reply->body);
+    if (reply->compress && *reply->compress == 1) {
+        auto inflated = crypto::zlib_decompress(plain);
+        if (!inflated) {
+            if (err) *err = "zlib decompression failed for cmd=" + std::to_string(reply->command);
+            return std::nullopt;
+        }
+        plain = std::move(*inflated);
+    }
+
+    std::string_view text(reinterpret_cast<const char*>(plain.data()), plain.size());
+    std::string jerr;
+    auto parsed = JsonValue::parse(text, &jerr);
+    if (!parsed) {
+        if (err) {
+            *err = "RPC reply JSON parse error (" + jerr + "), raw: " +
+                   std::string(text.substr(0, std::min<std::size_t>(256, text.size())));
+        }
+        return std::nullopt;
+    }
+    return parsed;
+}
+
+std::optional<JsonValue> ControlClient::auth_init(const SavedSession& session, std::string* err) {
+    // Matches MakeAuthJson @ gearup_booster.exe 0x5cf630
+    JsonValue body = JsonValue::object();
+    body["id"] = session.phone_uid;
+    body["machine"] = session.machine_id;
+    body["lang"] = "en";
+    body["gclid"] = "";
+    body["mac"] = session.mac_uid;
+    body["code"] = "";
+    body["skip"] = false;
+    body["token"] = session.token;
+    body["check_version"] = false;
+    body["os_ver"] = 10;
+    body["os_bit"] = 64;
+    body["os_lang"] = "en-US";
+    body["time_zone"] = "UTC+0";
+    body["channel"] = "official";
+    body["appsflyer_id"] = "";
+    return call_rpc(proto::build_9240::kCmdAuthInit, body, err);
+}
+
+std::optional<JsonValue> ControlClient::login_authcode(std::string_view phone_uid,
+                                                       std::string_view auth_code,
+                                                       const SavedSession& session,
+                                                       std::string* err) {
+    // Matches cmd=95554 Login @ gearup_booster.exe 0x5d0600
+    JsonValue body = JsonValue::object();
+    body["phone_uid"] = std::string(phone_uid);
+    body["auth_code"] = std::string(auth_code);
+    body["mac_uid"] = session.mac_uid;
+    body["machine"] = session.machine_id;
+    body["force"] = "true";
+    return call_rpc(proto::build_9240::kCmdLogin, body, err);
+}
+
+std::optional<std::vector<GameEntry>> ControlClient::get_game_list(std::string* err,
+                                                                   JsonValue* raw_out) {
+    // Matches cmd=95539 GetGameList @ gearup_booster.exe 0x5d00e0
+    JsonValue req = JsonValue::object();
+    req["dummy"] = "dummy";
+    req["list_timestamp"] = 0;
+    req["launch_flag"] = 1;
+
+    auto resp = call_rpc(proto::build_9240::kCmdGetGameList, req, err);
+    if (!resp) return std::nullopt;
+    if (raw_out) *raw_out = *resp;
+
+    int res_code = resp->find("result") ? static_cast<int>(resp->find("result")->as_int(-1)) : -1;
+    if (res_code != 0 && res_code != 200) {
+        if (err) *err = "GetGameList returned result=" + std::to_string(res_code) + ": " + resp->dump();
+        return std::nullopt;
+    }
+
+    std::vector<GameEntry> games;
+    if (const auto* arr = resp->find("array"); arr && arr->is_array()) {
+        for (const auto& item : arr->as_array()) {
+            if (!item.is_object()) continue;
+            GameEntry g;
+            if (auto* v = item.find("gid")) g.gid = v->as_string();
+            if (auto* v = item.find("name")) g.name = v->as_string();
+            if (auto* v = item.find("subname")) g.subname = v->as_string();
+            if (auto* v = item.find("search_key")) g.search_key = v->as_string();
+            if (auto* v = item.find("default_game_server_id")) g.default_sid = v->as_string();
+            if (!g.gid.empty()) games.push_back(std::move(g));
+        }
+    }
+    return games;
+}
+
+std::optional<std::vector<GameZone>> ControlClient::get_game_zones(std::string_view gid,
+                                                                   std::string* err,
+                                                                   JsonValue* raw_out) {
+    // Matches cmd=95540 GetGameZones @ gearup_booster.exe 0x5d0260 & parser 0x5db20d
+    JsonValue req = JsonValue::object();
+    req["gid"] = std::string(gid);
+
+    auto resp = call_rpc(proto::build_9240::kCmdGetGameZones, req, err);
+    if (!resp) return std::nullopt;
+    if (raw_out) *raw_out = *resp;
+
+    int res_code = resp->find("result") ? static_cast<int>(resp->find("result")->as_int(-1)) : -1;
+    if (res_code != 0 && res_code != 200) {
+        if (err) *err = "GetGameZones returned result=" + std::to_string(res_code) + ": " + resp->dump();
+        return std::nullopt;
+    }
+
+    std::vector<GameZone> out;
+    if (const auto* arr = resp->find("array"); arr && arr->is_array()) {
+        for (const auto& zone : arr->as_array()) {
+            if (!zone.is_object()) continue;
+            std::string zid = zone.find("zid") ? zone.find("zid")->as_string() : "";
+            std::string zname = zone.find("name") ? zone.find("name")->as_string() : "";
+            if (const auto* sub = zone.find("array"); sub && sub->is_array() && !sub->as_array().empty()) {
+                for (const auto& srv : sub->as_array()) {
+                    if (!srv.is_object()) continue;
+                    GameZone gz;
+                    gz.zid = zid;
+                    gz.zone_name = zname;
+                    if (auto* v = srv.find("sid")) gz.sid = v->as_string();
+                    if (auto* v = srv.find("name")) gz.server_name = v->as_string();
+                    if (auto* v = srv.find("isAuto")) gz.is_auto = v->as_bool();
+                    out.push_back(std::move(gz));
+                }
+            } else {
+                GameZone gz;
+                gz.zid = zid;
+                gz.zone_name = zname;
+                if (auto* v = zone.find("sid")) gz.sid = v->as_string();
+                if (auto* v = zone.find("isAuto")) gz.is_auto = v->as_bool();
+                out.push_back(std::move(gz));
+            }
+        }
+    }
+    return out;
+}
+
+std::optional<NodesResult> ControlClient::get_acc_nodes(std::string_view uid,
+                                                        std::string_view gid,
+                                                        std::string_view sid,
+                                                        std::string_view time_zone,
+                                                        std::string* err) {
+    // Matches cmd=95541 GetAccNodes @ gearup_booster.exe 0x5d08f0 & parser 0x5df180..0x5e0f00
+    JsonValue req = JsonValue::object();
+    req["uid"] = std::string(uid);
+    req["gid"] = std::string(gid);
+    req["sid"] = std::string(sid);
+    req["time_zone"] = std::string(time_zone);
+    req["platform_config"] = "pc";
+
+    auto resp = call_rpc(proto::build_9240::kCmdGetAccNodes, req, err);
+    if (!resp) return std::nullopt;
+
+    NodesResult out;
+    out.raw_json = *resp;
+    out.result_code = resp->find("result") ? static_cast<int>(resp->find("result")->as_int(-1)) : -1;
+    if (auto* v = resp->find("password")) out.shared_password = v->as_string();
+    out.default_udp_port = parse_port_value(resp->find("udp"));
+
+    if (const auto* arr = resp->find("array"); arr && arr->is_array()) {
+        for (const auto& item : arr->as_array()) {
+            if (!item.is_object()) continue;
+            RelayNode n;
+            if (auto* v = item.find("id")) n.id = v->as_string();
+            if (auto* v = item.find("name")) n.name = v->as_string();
+            if (auto* v = item.find("type")) n.type = v->as_string();
+            if (auto* v = item.find("ip")) n.ip = v->as_string();
+            n.port = parse_port_value(item.find("port"));
+            n.tls_port = parse_port_value(item.find("tls_port"));
+            n.udp_port = parse_port_value(item.find("udp"));
+            if (n.udp_port == 0) n.udp_port = out.default_udp_port ? out.default_udp_port : n.port;
+            if (auto* v = item.find("password"); v && !v->as_string().empty()) {
+                n.password = v->as_string();
+            } else {
+                n.password = out.shared_password;
+            }
+            if (auto* v = item.find("location")) n.location = v->as_string();
+            if (auto* v = item.find("rtt")) n.rtt = v->as_int(-1);
+            if (auto* v = item.find("weight")) n.weight = v->as_int(0);
+            if (!n.ip.empty()) out.nodes.push_back(std::move(n));
+        }
+    }
+    return out;
+}
+
+std::optional<JsonValue> ControlClient::acc_control(std::string_view gid,
+                                                    std::string_view sid,
+                                                    std::string_view acc_id,
+                                                    std::string* err) {
+    // Matches cmd=95556 StartAcc/StopAcc @ gearup_booster.exe 0x5d0f30 / 0x5d1180
+    JsonValue req = JsonValue::object();
+    req["gid"] = std::string(gid);
+    req["sid"] = std::string(sid);
+    req["acc_id"] = std::string(acc_id);
+    return call_rpc(proto::build_9240::kCmdAccControl, req, err);
+}
+
+}  // namespace gearup

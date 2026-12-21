@@ -1,0 +1,618 @@
+#include "control_client.hpp"
+#include "crypto.hpp"
+#include "http_oauth.hpp"
+#include "json.hpp"
+#include "proto.hpp"
+#include "relay_session.hpp"
+#include "tunnel_daemon.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstdlib>
+#include <iostream>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+namespace {
+
+using namespace gearup;
+
+std::string to_lower(std::string_view s) {
+    std::string out(s);
+    for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+bool parse_u16(std::string_view s, uint16_t& out) {
+    if (s.empty()) return false;
+    uint32_t v = 0;
+    for (char c : s) {
+        if (c < '0' || c > '9') return false;
+        v = v * 10u + static_cast<uint32_t>(c - '0');
+        if (v > 65535u) return false;
+    }
+    if (v == 0) return false;
+    out = static_cast<uint16_t>(v);
+    return true;
+}
+
+void print_usage(const char* argv0) {
+    std::cout
+        << "gearup-linux - Native Linux interoperability client for GearUP Booster PC (protocol build 9240)\n\n"
+        << "Usage: " << argv0 << " <command> [options]\n\n"
+        << "Commands:\n"
+        << "  test-handshake            Live RSA-512 -> RC4 handshake test against glg.booster.gearupportal.com:8764\n"
+        << "  oauth-urls                Fetch live OAuth login URLs from win.booster.gearupportal.com\n"
+        << "  login [--provider P]      Browser OAuth login (google|steam|discord|vk|all) and save session\n"
+        << "  login-email <email>       Email verification code login and save session\n"
+        << "  status                    Show saved session metadata (without secrets)\n"
+        << "  games [--search Q]        List/search games via cmd=95539 (requires login)\n"
+        << "  zones --gid <id>          List zones/servers for a game via cmd=95540 (requires login)\n"
+        << "  nodes --gid <g> --sid <s> List relay nodes via cmd=95541 (requires login)\n"
+        << "  boost --gid <g> --sid <s> Connect relay and start Linux TPROXY daemon (needs CAP_NET_ADMIN / sudo)\n"
+        << "        [--node-index N] [--node-ip IP --node-port P --node-udp-port U --node-pass PW]\n"
+        << "        [--listen-tcp 19800] [--listen-udp 19801] [--verbose]\n"
+        << "  relay --server-ip IP --server-port P --user U --pass PW [--udp-port U]\n"
+        << "        [--gid G] [--sid S] [--listen-tcp 19800] [--listen-udp 19801] [--verbose]\n"
+        << "  raw-rpc --cmd N --body JSON [--auth]  Send raw Control Plane JSON RPC (diagnostic)\n";
+}
+
+bool ensure_authenticated_control(ControlClient& ctrl, SavedSession& session, std::string* err) {
+    if (!ctrl.connect_and_handshake(proto::build_9240::kControlHost, proto::build_9240::kControlPort, 10, err)) {
+        return false;
+    }
+    auto auth_resp = ctrl.auth_init(session, err);
+    if (!auth_resp) return false;
+
+    int res = auth_resp->find("result") ? static_cast<int>(auth_resp->find("result")->as_int(-1)) : -1;
+    if (res != 0 && res != 200) {
+        if (err) {
+            *err = "Control Plane auth_init(95537) failed (result=" + std::to_string(res) +
+                   "). Run 'gearup-linux login' first. Raw: " + auth_resp->dump();
+        }
+        return false;
+    }
+
+    // Refresh any updated fields returned by server
+    if (auto* v = auth_resp->find("token"); v && !v->as_string().empty()) session.token = v->as_string();
+    if (auto* v = auth_resp->find("password"); v && !v->as_string().empty()) session.password = v->as_string();
+    if (auto* v = auth_resp->find("vip")) session.vip = v->as_int(session.vip);
+    if (auto* v = auth_resp->find("expire_time")) session.expire_time = v->as_int(session.expire_time);
+    if (auto* v = auth_resp->find("nickname"); v && !v->as_string().empty()) session.nickname = v->as_string();
+    session.save();
+    return true;
+}
+
+void update_session_from_login_json(SavedSession& session, const JsonValue& resp, std::string_view phone_uid) {
+    if (!phone_uid.empty()) session.phone_uid = std::string(phone_uid);
+    if (auto* v = resp.find("token"); v && !v->as_string().empty()) session.token = v->as_string();
+    if (auto* v = resp.find("password"); v && !v->as_string().empty()) session.password = v->as_string();
+    if (auto* v = resp.find("nickname"); v && !v->as_string().empty()) session.nickname = v->as_string();
+    if (auto* v = resp.find("email"); v && !v->as_string().empty()) session.email = v->as_string();
+    if (auto* v = resp.find("vip")) session.vip = v->as_int();
+    if (auto* v = resp.find("expire_time")) session.expire_time = v->as_int();
+}
+
+int cmd_test_handshake() {
+    ControlClient ctrl;
+    std::string err;
+    std::cout << "[handshake] Connecting to " << proto::build_9240::kControlHost << ":"
+              << proto::build_9240::kControlPort << " (protocol build "
+              << proto::build_9240::kClientVersion << ")...\n";
+    if (!ctrl.connect_and_handshake(proto::build_9240::kControlHost, proto::build_9240::kControlPort, 10, &err)) {
+        std::cerr << "[handshake] FAIL: " << err << "\n";
+        return 1;
+    }
+    std::cout << "[handshake] OK! Decrypted 16-byte RC4 session key ("
+              << ctrl.session_key().size() << " bytes).\n";
+
+    SavedSession guest = SavedSession::load_or_init();
+    guest.phone_uid.clear();
+    guest.token.clear();
+    auto r1 = ctrl.auth_init(guest, &err);
+    if (!r1) {
+        std::cerr << "[handshake] Stateful RC4 RPC(95537) failed: " << err << "\n";
+        return 1;
+    }
+    std::cout << "[handshake] Stateful RC4 RPC #1 (cmd=95537) decrypted JSON: " << r1->dump() << "\n";
+
+    JsonValue gl = JsonValue::object();
+    gl["dummy"] = "dummy";
+    gl["list_timestamp"] = 0;
+    gl["launch_flag"] = 1;
+    auto r2 = ctrl.call_rpc(proto::build_9240::kCmdGetGameList, gl, &err);
+    if (!r2) {
+        std::cerr << "[handshake] Stateful RC4 RPC(95539) failed: " << err << "\n";
+        return 1;
+    }
+    std::cout << "[handshake] Stateful RC4 RPC #2 (cmd=95539) decrypted JSON: " << r2->dump() << "\n";
+    return 0;
+}
+
+int cmd_oauth_urls() {
+    std::string err;
+    auto urls = oauth::fetch_oauth_urls(&err);
+    if (!urls) {
+        std::cerr << "[oauth] FAIL: " << err << "\n";
+        return 1;
+    }
+    std::cout << "[oauth] OK! area=" << urls->area << " token_len=" << urls->token.size() << "\n";
+    for (const auto& [name, u] : urls->provider_urls) {
+        std::cout << "  " << name << ": " << u << "\n";
+    }
+    return 0;
+}
+
+int cmd_login(int argc, char** argv) {
+    std::string provider = "all";
+    for (int i = 2; i < argc; ++i) {
+        std::string_view a = argv[i];
+        if (a == "--provider" && i + 1 < argc) {
+            provider = to_lower(argv[++i]);
+        }
+    }
+
+    std::string err;
+    auto urls = oauth::fetch_oauth_urls(&err);
+    if (!urls) {
+        std::cerr << "[login] Failed to fetch OAuth URLs: " << err << "\n";
+        return 1;
+    }
+
+    std::cout << "Open one of the login URLs below in your browser and sign in with your GearUP account:\n\n";
+    bool printed = false;
+    for (const auto& [name, u] : urls->provider_urls) {
+        if (provider == "all" || provider == name) {
+            std::cout << "  [" << name << "] " << u << "\n";
+            printed = true;
+        }
+    }
+    if (!printed) {
+        std::cerr << "[login] Provider '" << provider << "' not found; available providers:\n";
+        for (const auto& [name, u] : urls->provider_urls) {
+            std::cerr << "  " << name << "\n";
+        }
+        return 1;
+    }
+
+    std::cout << "\nWaiting for browser login completion (polling up to 5 minutes)...\n";
+    oauth::OAuthStatus done;
+    for (int attempt = 0; attempt < 150; ++attempt) {
+        auto st = oauth::poll_oauth_status(urls->token, &err);
+        if (st && st->completed) {
+            done = *st;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+    }
+
+    if (!done.completed) {
+        std::cerr << "[login] Timed out waiting for OAuth callback.\n";
+        return 1;
+    }
+
+    std::cout << "[login] Browser auth received! Completing Control Plane login (cmd=95554)...\n";
+    SavedSession session = SavedSession::load_or_init();
+    ControlClient ctrl;
+    if (!ctrl.connect_and_handshake(proto::build_9240::kControlHost, proto::build_9240::kControlPort, 10, &err)) {
+        std::cerr << "[login] Control Plane handshake failed: " << err << "\n";
+        return 1;
+    }
+
+    auto login_resp = ctrl.login_authcode(done.mobile, done.mcode, session, &err);
+    if (!login_resp) {
+        std::cerr << "[login] cmd=95554 failed: " << err << "\n";
+        return 1;
+    }
+
+    int res = login_resp->find("result") ? static_cast<int>(login_resp->find("result")->as_int(-1)) : -1;
+    if (res != 0 && res != 200) {
+        std::cerr << "[login] Server rejected login (result=" << res << "): " << login_resp->dump() << "\n";
+        return 1;
+    }
+
+    update_session_from_login_json(session, *login_resp, done.mobile);
+    // Run auth_init(95537) immediately so token/vip/password fields are populated
+    if (auto auth_resp = ctrl.auth_init(session)) {
+        update_session_from_login_json(session, *auth_resp, session.phone_uid);
+    }
+
+    if (!session.save(SavedSession::default_path(), &err)) {
+        std::cerr << "[login] Failed to save session: " << err << "\n";
+        return 1;
+    }
+
+    std::cout << "[login] Success! Saved session to " << SavedSession::default_path()
+              << " (uid=" << session.phone_uid << ", vip=" << session.vip << ")\n";
+    return 0;
+}
+
+int cmd_login_email(int argc, char** argv) {
+    if (argc < 3) {
+        std::cerr << "Usage: gearup-linux login-email <email>\n";
+        return 2;
+    }
+    std::string email = argv[2];
+    std::string err;
+    if (!oauth::send_email_code(email, &err)) {
+        std::cerr << "[login-email] Failed to send code: " << err << "\n";
+        return 1;
+    }
+    std::cout << "Verification code sent to " << email << ". Enter code: ";
+    std::string code;
+    if (!std::getline(std::cin, code) || code.empty()) {
+        std::cerr << "Aborted.\n";
+        return 1;
+    }
+
+    auto vr = oauth::verify_email_code(email, code, &err);
+    if (!vr.ok) {
+        std::cerr << "[login-email] Verification failed (api_code=" << vr.api_code << "): "
+                  << (err.empty() ? vr.message : err) << "\n";
+        return 1;
+    }
+
+    SavedSession session = SavedSession::load_or_init();
+    ControlClient ctrl;
+    if (!ctrl.connect_and_handshake(proto::build_9240::kControlHost, proto::build_9240::kControlPort, 10, &err)) {
+        std::cerr << "[login-email] Handshake failed: " << err << "\n";
+        return 1;
+    }
+    auto login_resp = ctrl.login_authcode(vr.mobile, vr.mcode, session, &err);
+    if (!login_resp) {
+        std::cerr << "[login-email] cmd=95554 failed: " << err << "\n";
+        return 1;
+    }
+    update_session_from_login_json(session, *login_resp, vr.mobile);
+    if (auto auth_resp = ctrl.auth_init(session)) {
+        update_session_from_login_json(session, *auth_resp, session.phone_uid);
+    }
+    if (!session.save(SavedSession::default_path(), &err)) {
+        std::cerr << "[login-email] Failed to save session: " << err << "\n";
+        return 1;
+    }
+    std::cout << "[login-email] Success! Saved session to " << SavedSession::default_path() << "\n";
+    return 0;
+}
+
+int cmd_status() {
+    std::string path = SavedSession::default_path();
+    SavedSession s = SavedSession::load_or_init(path);
+    std::cout << "Session file: " << path << "\n"
+              << "  logged_in:  " << (!s.phone_uid.empty() && !s.token.empty() ? "yes" : "no") << "\n"
+              << "  uid:        " << (s.phone_uid.empty() ? "(unset)" : s.phone_uid) << "\n"
+              << "  nickname:   " << (s.nickname.empty() ? "(unset)" : s.nickname) << "\n"
+              << "  vip:        " << s.vip << "\n"
+              << "  expire_ts:  " << s.expire_time << "\n"
+              << "  machine_id: " << s.machine_id << "\n";
+    return 0;
+}
+
+int cmd_games(int argc, char** argv) {
+    std::string search;
+    for (int i = 2; i < argc; ++i) {
+        if (std::string_view(argv[i]) == "--search" && i + 1 < argc) {
+            search = to_lower(argv[++i]);
+        }
+    }
+
+    SavedSession session = SavedSession::load_or_init();
+    ControlClient ctrl;
+    std::string err;
+    if (!ensure_authenticated_control(ctrl, session, &err)) {
+        std::cerr << "[games] " << err << "\n";
+        return 1;
+    }
+
+    auto games = ctrl.get_game_list(&err);
+    if (!games) {
+        std::cerr << "[games] " << err << "\n";
+        return 1;
+    }
+
+    std::size_t shown = 0;
+    for (const auto& g : *games) {
+        if (!search.empty()) {
+            std::string hay = to_lower(g.name + " " + g.subname + " " + g.search_key + " " + g.gid);
+            if (hay.find(search) == std::string::npos) continue;
+        }
+        std::cout << "gid=" << g.gid << "  name=\"" << g.name << "\"";
+        if (!g.subname.empty()) std::cout << " (" << g.subname << ")";
+        if (!g.default_sid.empty()) std::cout << "  default_sid=" << g.default_sid;
+        std::cout << "\n";
+        ++shown;
+    }
+    std::cout << "Total matched: " << shown << " / " << games->size() << "\n";
+    return 0;
+}
+
+int cmd_zones(int argc, char** argv) {
+    std::string gid;
+    for (int i = 2; i < argc; ++i) {
+        if (std::string_view(argv[i]) == "--gid" && i + 1 < argc) gid = argv[++i];
+    }
+    if (gid.empty()) {
+        std::cerr << "Usage: gearup-linux zones --gid <gid>\n";
+        return 2;
+    }
+
+    SavedSession session = SavedSession::load_or_init();
+    ControlClient ctrl;
+    std::string err;
+    if (!ensure_authenticated_control(ctrl, session, &err)) {
+        std::cerr << "[zones] " << err << "\n";
+        return 1;
+    }
+
+    auto zones = ctrl.get_game_zones(gid, &err);
+    if (!zones) {
+        std::cerr << "[zones] " << err << "\n";
+        return 1;
+    }
+    for (const auto& z : *zones) {
+        std::cout << "sid=" << z.sid << "  zone=\"" << z.zone_name
+                  << "\"  server=\"" << z.server_name << "\""
+                  << (z.is_auto ? " [auto]" : "") << "\n";
+    }
+    return 0;
+}
+
+int cmd_nodes(int argc, char** argv) {
+    std::string gid;
+    std::string sid;
+    bool raw = false;
+    for (int i = 2; i < argc; ++i) {
+        std::string_view a = argv[i];
+        if (a == "--gid" && i + 1 < argc) gid = argv[++i];
+        else if (a == "--sid" && i + 1 < argc) sid = argv[++i];
+        else if (a == "--raw") raw = true;
+    }
+    if (gid.empty() || sid.empty()) {
+        std::cerr << "Usage: gearup-linux nodes --gid <gid> --sid <sid> [--raw]\n";
+        return 2;
+    }
+
+    SavedSession session = SavedSession::load_or_init();
+    ControlClient ctrl;
+    std::string err;
+    if (!ensure_authenticated_control(ctrl, session, &err)) {
+        std::cerr << "[nodes] " << err << "\n";
+        return 1;
+    }
+
+    auto res = ctrl.get_acc_nodes(session.phone_uid, gid, sid, "UTC+0", &err);
+    if (!res) {
+        std::cerr << "[nodes] " << err << "\n";
+        return 1;
+    }
+    if (raw) {
+        std::cout << res->raw_json.dump(2) << "\n";
+        return 0;
+    }
+    std::cout << "result=" << res->result_code << " default_udp=" << res->default_udp_port
+              << " nodes=" << res->nodes.size() << "\n";
+    for (std::size_t i = 0; i < res->nodes.size(); ++i) {
+        const auto& n = res->nodes[i];
+        std::cout << "[" << i << "] id=" << n.id << " name=\"" << n.name
+                  << "\" type=" << n.type << " ip=" << n.ip
+                  << " port=" << n.port << " udp=" << n.udp_port
+                  << " loc=" << n.location << " rtt=" << n.rtt << "\n";
+    }
+    return 0;
+}
+
+int cmd_relay(int argc, char** argv) {
+    RelayLoginParams lp;
+    TunnelConfig tc;
+    for (int i = 2; i < argc; ++i) {
+        std::string_view a = argv[i];
+        if (a == "--server-ip" && i + 1 < argc) lp.server_ip = argv[++i];
+        else if (a == "--server-port" && i + 1 < argc) { if (!parse_u16(argv[++i], lp.server_port)) return 2; }
+        else if (a == "--udp-port" && i + 1 < argc) { if (!parse_u16(argv[++i], lp.udp_port)) return 2; }
+        else if (a == "--user" && i + 1 < argc) lp.username = argv[++i];
+        else if (a == "--pass" && i + 1 < argc) lp.password = argv[++i];
+        else if (a == "--gid" && i + 1 < argc) lp.game_id = argv[++i];
+        else if (a == "--sid" && i + 1 < argc) lp.server_id = argv[++i];
+        else if (a == "--listen-tcp" && i + 1 < argc) { if (!parse_u16(argv[++i], tc.listen_tcp_port)) return 2; }
+        else if (a == "--listen-udp" && i + 1 < argc) { if (!parse_u16(argv[++i], tc.listen_udp_port)) return 2; }
+        else if (a == "--verbose") tc.verbose = true;
+    }
+    if (lp.server_ip.empty() || lp.server_port == 0) {
+        std::cerr << "Usage: gearup-linux relay --server-ip <ip> --server-port <port> --user <u> --pass <p> [opts]\n";
+        return 2;
+    }
+    if (lp.udp_port == 0) lp.udp_port = lp.server_port;
+
+    Tun2ProxySession relay;
+    std::string err;
+    std::cout << "[relay] Logging into " << lp.server_ip << ":" << lp.server_port << " (RC2-128-ECB)...\n";
+    if (!relay.connect_and_login(lp, &err)) {
+        std::cerr << "[relay] Login failed: " << err << "\n";
+        return 1;
+    }
+    tc.relay_ip = lp.server_ip;
+    tc.relay_tcp_port = lp.server_port;
+    tc.relay_udp_port = lp.udp_port;
+    TunnelDaemon daemon(tc, relay);
+    return daemon.run();
+}
+
+int cmd_boost(int argc, char** argv) {
+    std::string gid;
+    std::string sid;
+    std::size_t node_idx = 0;
+    std::string manual_ip;
+    uint16_t manual_port = 0;
+    uint16_t manual_udp = 0;
+    std::string manual_pass;
+    TunnelConfig tc;
+
+    for (int i = 2; i < argc; ++i) {
+        std::string_view a = argv[i];
+        if (a == "--gid" && i + 1 < argc) gid = argv[++i];
+        else if (a == "--sid" && i + 1 < argc) sid = argv[++i];
+        else if (a == "--node-index" && i + 1 < argc) node_idx = static_cast<std::size_t>(std::strtoull(argv[++i], nullptr, 10));
+        else if (a == "--node-ip" && i + 1 < argc) manual_ip = argv[++i];
+        else if (a == "--node-port" && i + 1 < argc) { if (!parse_u16(argv[++i], manual_port)) return 2; }
+        else if (a == "--node-udp-port" && i + 1 < argc) { if (!parse_u16(argv[++i], manual_udp)) return 2; }
+        else if (a == "--node-pass" && i + 1 < argc) manual_pass = argv[++i];
+        else if (a == "--listen-tcp" && i + 1 < argc) { if (!parse_u16(argv[++i], tc.listen_tcp_port)) return 2; }
+        else if (a == "--listen-udp" && i + 1 < argc) { if (!parse_u16(argv[++i], tc.listen_udp_port)) return 2; }
+        else if (a == "--verbose") tc.verbose = true;
+    }
+
+    if (gid.empty() || sid.empty()) {
+        std::cerr << "Usage: gearup-linux boost --gid <gid> --sid <sid> [options]\n";
+        return 2;
+    }
+
+    SavedSession session = SavedSession::load_or_init();
+    ControlClient ctrl;
+    std::string err;
+    if (!ensure_authenticated_control(ctrl, session, &err)) {
+        std::cerr << "[boost] " << err << "\n";
+        return 1;
+    }
+
+    RelayLoginParams lp;
+    lp.username = session.phone_uid;
+    lp.game_id = gid;
+    lp.server_id = sid;
+    std::string acc_id;
+
+    if (!manual_ip.empty() && manual_port != 0) {
+        lp.server_ip = manual_ip;
+        lp.server_port = manual_port;
+        lp.udp_port = manual_udp ? manual_udp : manual_port;
+        lp.password = !manual_pass.empty() ? manual_pass : session.password;
+    } else {
+        auto nodes = ctrl.get_acc_nodes(session.phone_uid, gid, sid, "UTC+0", &err);
+        if (!nodes || nodes->nodes.empty()) {
+            std::cerr << "[boost] Failed to fetch relay nodes: "
+                      << (err.empty() ? nodes->raw_json.dump() : err) << "\n";
+            return 1;
+        }
+        if (node_idx >= nodes->nodes.size()) {
+            std::cerr << "[boost] --node-index " << node_idx << " out of range (count="
+                      << nodes->nodes.size() << ")\n";
+            return 1;
+        }
+        const RelayNode& chosen = nodes->nodes[node_idx];
+        lp.server_ip = chosen.ip;
+        lp.server_port = chosen.port;
+        lp.udp_port = chosen.udp_port ? chosen.udp_port : chosen.port;
+        lp.password = !chosen.password.empty() ? chosen.password : session.password;
+        lp.server_name = chosen.name;
+        acc_id = chosen.id;
+        std::cout << "[boost] Selected node[" << node_idx << "] id=" << chosen.id
+                  << " name=\"" << chosen.name << "\" " << lp.server_ip << ":" << lp.server_port
+                  << " (udp:" << lp.udp_port << ")\n";
+    }
+
+    if (!acc_id.empty()) {
+        auto start_res = ctrl.acc_control(gid, sid, acc_id);
+        if (start_res && tc.verbose) {
+            std::cout << "[boost] StartAcc(95556) response: " << start_res->dump() << "\n";
+        }
+    }
+
+    Tun2ProxySession relay;
+    if (!relay.connect_and_login(lp, &err)) {
+        std::cerr << "[boost] Relay login failed: " << err << "\n";
+        return 1;
+    }
+
+    tc.relay_ip = lp.server_ip;
+    tc.relay_tcp_port = lp.server_port;
+    tc.relay_udp_port = lp.udp_port;
+    TunnelDaemon daemon(tc, relay);
+    int exit_code = daemon.run();
+
+    if (!acc_id.empty()) {
+        ctrl.acc_control(gid, sid, acc_id);
+    }
+    return exit_code;
+}
+
+int cmd_raw_rpc(int argc, char** argv) {
+    int32_t cmd = 0;
+    std::string body_str = "{}";
+    bool do_auth = false;
+    for (int i = 2; i < argc; ++i) {
+        std::string_view a = argv[i];
+        if (a == "--cmd" && i + 1 < argc) cmd = static_cast<int32_t>(std::strtol(argv[++i], nullptr, 10));
+        else if (a == "--body" && i + 1 < argc) body_str = argv[++i];
+        else if (a == "--auth") do_auth = true;
+    }
+    if (cmd == 0) {
+        std::cerr << "Usage: gearup-linux raw-rpc --cmd <int> --body '<json>' [--auth]\n";
+        return 2;
+    }
+
+    std::string jerr;
+    auto body = JsonValue::parse(body_str, &jerr);
+    if (!body) {
+        std::cerr << "Invalid JSON --body: " << jerr << "\n";
+        return 2;
+    }
+
+    SavedSession session = SavedSession::load_or_init();
+    ControlClient ctrl;
+    std::string err;
+    if (do_auth) {
+        if (!ensure_authenticated_control(ctrl, session, &err)) {
+            std::cerr << "[raw-rpc] " << err << "\n";
+            return 1;
+        }
+    } else {
+        if (!ctrl.connect_and_handshake(proto::build_9240::kControlHost, proto::build_9240::kControlPort, 10, &err)) {
+            std::cerr << "[raw-rpc] " << err << "\n";
+            return 1;
+        }
+    }
+
+    int32_t reply_cmd = 0;
+    auto resp = ctrl.call_rpc(cmd, *body, &err, &reply_cmd);
+    if (!resp) {
+        std::cerr << "[raw-rpc] FAIL: " << err << "\n";
+        return 1;
+    }
+    std::cout << "reply_cmd=" << reply_cmd << "\n" << resp->dump(2) << "\n";
+    return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::cout << std::unitbuf;
+    std::cerr << std::unitbuf;
+
+    if (argc < 2) {
+        print_usage(argv[0]);
+        return 2;
+    }
+
+    std::string_view sub = argv[1];
+    if (sub == "-h" || sub == "--help" || sub == "help") {
+        print_usage(argv[0]);
+        return 0;
+    }
+    if (sub == "test-handshake") return cmd_test_handshake();
+    if (sub == "oauth-urls") return cmd_oauth_urls();
+    if (sub == "login") return cmd_login(argc, argv);
+    if (sub == "login-email") return cmd_login_email(argc, argv);
+    if (sub == "status") return cmd_status();
+    if (sub == "games") return cmd_games(argc, argv);
+    if (sub == "zones") return cmd_zones(argc, argv);
+    if (sub == "nodes") return cmd_nodes(argc, argv);
+    if (sub == "boost") return cmd_boost(argc, argv);
+    if (sub == "relay") return cmd_relay(argc, argv);
+    if (sub == "raw-rpc") return cmd_raw_rpc(argc, argv);
+
+    std::cerr << "Unknown command: " << sub << "\n";
+    print_usage(argv[0]);
+    return 2;
+}

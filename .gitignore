@@ -1,0 +1,14 @@
+build/
+build-*/
+CMakeFiles/
+CMakeCache.txt
+*.o
+*.a
+*.so
+*.log
+session.json
+*.local.json
+.vscode/
+.idea/
+.cache/
+compile_commands.json

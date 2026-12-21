@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Runs any game or launcher inside user cgroup2 slice `gearup.slice`
+# so ONLY that process tree is transparently routed through gearup-linux.
+#
+# Usage:
+#   ./scripts/gearup-run <command> [args...]
+#   Steam Launch Options: /path/to/gearup-linux/scripts/gearup-run %command%
+
+if [[ $# -lt 1 ]]; then
+    echo "Usage: $0 <command> [args...]" >&2
+    exit 2
+fi
+
+if [[ "$(id -u)" -eq 0 ]]; then
+    echo "Run $0 as your normal desktop user, not root." >&2
+    exit 1
+fi
+
+if ! pgrep -x gearup-linux >/dev/null 2>&1; then
+    echo "[gearup-run] WARNING: gearup-linux does not appear to be running." >&2
+fi
+
+exec systemd-run --user --scope --slice=gearup.slice -- "$@"

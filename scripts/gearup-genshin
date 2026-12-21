@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LAUNCHER="/usr/bin/an-anime-game-launcher"
+
+if [[ ! -x "${LAUNCHER}" ]]; then
+    echo "Launcher not found at ${LAUNCHER}. Use ./scripts/gearup-run <your-launcher> instead." >&2
+    exit 1
+fi
+
+exec "${SCRIPT_DIR}/gearup-run" "${LAUNCHER}" "$@"
