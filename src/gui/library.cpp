@@ -132,7 +132,7 @@ void MainWindow::rebuildMyGamesGrid() {
         if (my_game_cards_.size() == 4) break;
         add(&g);
     }
-    my_games_btn_->setText(QString("   Мои игры (%1)").arg(favorite_gids_.size()));
+    my_games_btn_->setText(tr("   My games (%1)").arg(favorite_gids_.size()));
 }
 
 void MainWindow::openCatalog(const QString& filter) {
@@ -201,12 +201,12 @@ void MainWindow::repopulateCatalogList() {
     }
     catalog_empty_->setVisible(!count);
     if (catalog_type_combo_->currentData() == "steam" && catalog_search_edit_->text().trimmed().isEmpty())
-        catalog_empty_->setText("Установленные игры Steam не найдены. Обновите каталог после установки.");
+        catalog_empty_->setText(tr("No Steam games found. Refresh the catalog after installing a game."));
     else
         catalog_empty_->setText(catalog_type_combo_->currentData() == "favorites" && favorite_gids_.empty()
-                                    ? "В разделе «Все игры» нажмите + на обложке, чтобы добавить игру."
-                                    : "Ничего не найдено. Попробуйте другое название.");
-    catalog_count_lbl_->setText(QString("Найдено игр  ·  %1").arg(count));
+                                    ? tr("Open All games and click + on a cover to add a game here.")
+                                    : tr("No results. Try another game title."));
+    catalog_count_lbl_->setText(tr("Games found  ·  %1").arg(count));
     catalog_page_lbl_->setText(QString("%1  /  %2").arg(catalog_page_ + 1).arg(pages));
     previous_page_->setEnabled(catalog_page_ > 0);
     next_page_->setEnabled(catalog_page_ + 1 < pages);
@@ -221,8 +221,8 @@ void MainWindow::updateSuggestions() {
     }
     for (int i = 0; i < std::min<int>(5, matches_.size()); ++i)
         suggestions_->addItem(QString::fromStdString(all_games_[matches_[i]].name));
-    suggestions_->addItem(matches_.empty() ? "Ничего не найдено"
-                                           : QString("Все результаты (%1)").arg(matches_.size()));
+    suggestions_->addItem(matches_.empty() ? tr("No results")
+                                           : tr("All results (%1)").arg(matches_.size()));
     auto pos = catalog_search_edit_->mapTo(centralWidget(), QPoint(-34, 46));
     suggestions_->setGeometry(QRect(pos, QSize(278, 16 + suggestions_->count() * 38)));
     suggestions_->show();

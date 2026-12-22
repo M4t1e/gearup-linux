@@ -23,25 +23,28 @@
 namespace gearup::gui {
 
 namespace {
-QLabel* label(const QString& text, const char* style = "muted") {
-    auto* l = new QLabel(text);
+QLabel* label(const char* text, const char* style = "muted") {
+    auto* l = new QLabel;
+    if (*text) setUiText(l, text);
     l->setTextFormat(Qt::PlainText);
     l->setObjectName(style);
     return l;
 }
 
-QPushButton* button(const QString& text, const char* style = "") {
-    auto* b = new QPushButton(text);
+QPushButton* button(const char* text, const char* style = "") {
+    auto* b = new QPushButton;
+    if (*text) setUiText(b, text);
     b->setObjectName(style);
     b->setCursor(Qt::PointingHandCursor);
     return b;
 }
 
-QPushButton* iconButton(Glyph icon, const QString& tip, const char* style = "tool", int size = 32) {
+QPushButton* iconButton(Glyph icon, const char* tip, const char* style = "tool", int size = 32) {
     auto* b = button("", style);
     b->setFocusPolicy(Qt::ClickFocus);
-    b->setToolTip(tip);
-    b->setAccessibleName(tip);
+    b->setProperty("tipSource", QByteArray(tip));
+    b->setToolTip(MainWindow::tr(tip));
+    b->setAccessibleName(b->toolTip());
     b->setFixedSize(size, size);
     b->setIcon(symbol(icon, QColor("#92b4df")));
     b->setIconSize({18, 18});
@@ -56,8 +59,10 @@ QVBoxLayout* sheet(QDialog* dialog, const QString& title) {
     layout->setContentsMargins(32, 12, 32, 30);
     layout->setSpacing(14);
     auto* row = new QHBoxLayout;
-    row->addWidget(label(title));
-    auto* close = iconButton(Glyph::Close, "Закрыть", "close");
+    auto* caption = label("");
+    caption->setText(title);
+    row->addWidget(caption);
+    auto* close = iconButton(Glyph::Close, QT_TRANSLATE_NOOP("gearup::gui::MainWindow", "Close"), "close");
     QObject::connect(close, &QPushButton::clicked, dialog, &QDialog::reject);
     row->addWidget(close);
     layout->addLayout(row);
@@ -110,23 +115,24 @@ void MainWindow::setupUi() {
     windowTools->setContentsMargins(0, 0, 5, 0);
     windowTools->addStretch();
     windowTools->setSpacing(0);
-    auto* menuBtn = iconButton(Glyph::Menu, "Меню", "control", 28);
-    auto* minimize = iconButton(Glyph::Minimize, "Свернуть", "control", 28);
-    auto* closeBtn = iconButton(Glyph::Close, "Закрыть", "close", 28);
+    auto* menuBtn = iconButton(Glyph::Menu, QT_TR_NOOP("Menu"), "control", 28);
+    auto* minimize = iconButton(Glyph::Minimize, QT_TR_NOOP("Minimize"), "control", 28);
+    auto* closeBtn = iconButton(Glyph::Close, QT_TR_NOOP("Close"), "close", 28);
     for (auto* b : {menuBtn, minimize, closeBtn}) windowTools->addWidget(b);
     connect(minimize, &QPushButton::clicked, this, &QWidget::showMinimized);
     connect(closeBtn, &QPushButton::clicked, this, &QWidget::close);
     connect(menuBtn, &QPushButton::clicked, this, [this, menuBtn] {
         pending_auto_boost_ = false;
         QMenu menu(this);
-        menu.addAction("Мои игры", this, [this] { openCatalog("favorites"); });
-        addPreferences(menu.addMenu("Настройки"));
-        menu.addAction("Журнал и диагностика", this, [this] { onNavTabChanged(3); });
-        menu.addAction("Руководство GearUP", &showGuide);
+        menu.addAction(tr("My games"), this, [this] { openCatalog("favorites"); });
+        addLanguageMenu(&menu);
+        addPreferences(menu.addMenu(tr("Settings")));
+        menu.addAction(tr("Logs and diagnostics"), this, [this] { onNavTabChanged(3); });
+        menu.addAction(tr("GearUP guide"), &showGuide);
         menu.addSeparator();
-        menu.addAction("Развернуть / восстановить", this,
+        menu.addAction(tr("Maximize / Restore"), this,
                        [this] { isMaximized() ? showNormal() : showMaximized(); });
-        menu.addAction("Выход", this, &MainWindow::onQuitFromTray);
+        menu.addAction(tr("Quit"), this, &MainWindow::onQuitFromTray);
         menu.exec(menuBtn->mapToGlobal(QPoint(menuBtn->width() - menu.sizeHint().width(), 28)));
     });
     auto* bar = new QHBoxLayout;
@@ -140,13 +146,13 @@ void MainWindow::setupUi() {
     brand->setToolTip("GearUP Linux");
     bar->addWidget(brand);
     bar->addSpacing(26);
-    back_btn_ = iconButton(Glyph::Back, "Назад", "back", 26);
+    back_btn_ = iconButton(Glyph::Back, QT_TR_NOOP("Back"), "back", 26);
     back_btn_->setEnabled(false);
     bar->addWidget(back_btn_);
     bar->addSpacing(27);
-    nav_home_ = button("Главная", "nav");
-    nav_catalog_ = button("Игры", "nav");
-    nav_boost_ = button("Ускорение", "nav");
+    nav_home_ = button(QT_TR_NOOP("Home"), "nav");
+    nav_catalog_ = button(QT_TR_NOOP("Games"), "nav");
+    nav_boost_ = button(QT_TR_NOOP("Boost"), "nav");
     nav_boost_->hide();
     for (auto* b : {nav_home_, nav_catalog_, nav_boost_}) {
         b->setCheckable(true);
@@ -166,13 +172,12 @@ void MainWindow::setupUi() {
     bar->addStretch();
     catalog_search_edit_ = new QLineEdit;
     catalog_search_edit_->setObjectName("search");
-    catalog_search_edit_->setPlaceholderText("Найти игру");
     catalog_search_edit_->setFixedSize(208, 36);
     catalog_search_edit_->addAction(symbol(Glyph::Search, QColor("#00a8ff")), QLineEdit::LeadingPosition);
     catalog_search_edit_->setClearButtonEnabled(true);
     bar->addWidget(catalog_search_edit_);
     bar->addSpacing(15);
-    account_btn_ = iconButton(Glyph::Account, "Войти", "plain", 46);
+    account_btn_ = iconButton(Glyph::Account, QT_TR_NOOP("Sign in"), "plain", 46);
     account_btn_->setIcon(symbol(Glyph::Account));
     account_btn_->setIconSize({36, 36});
     vip_badge_ = new QLabel(account_btn_);
@@ -193,6 +198,7 @@ void MainWindow::setupUi() {
     setupBoost();
     setupLogs();
     setupLogin();
+    translateInputs();
     suggestions_ = new QListWidget(shell);
     suggestions_->hide();
     suggestions_->setFocusPolicy(Qt::NoFocus);
@@ -308,17 +314,16 @@ void MainWindow::setupHome() {
     column->addSpacing(32);
     auto* row = new QHBoxLayout;
     row->setSpacing(18);
-    auto* guide = new BannerButton(false);
-    guide->setAccessibleName("Как ускорить игру");
-    connect(guide, &QPushButton::clicked, &showGuide);
-    row->addWidget(guide, 450);
+    guide_btn_ = new BannerButton(false);
+    connect(guide_btn_, &QPushButton::clicked, &showGuide);
+    row->addWidget(guide_btn_, 450);
     membership_btn_ = new BannerButton(true);
     connect(membership_btn_, &QPushButton::clicked, this, &MainWindow::showAccount);
     row->addWidget(membership_btn_, 218);
     auto* shortcuts = new QVBoxLayout;
     shortcuts->setSpacing(16);
-    my_games_btn_ = button("Мои игры", "tile");
-    auto* diagnostics = button("   Диагностика", "tile");
+    my_games_btn_ = button("", "tile");
+    auto* diagnostics = button(QT_TR_NOOP("   Diagnostics"), "tile");
     for (auto* b : {my_games_btn_, diagnostics}) {
         b->setIcon(symbol(b == my_games_btn_ ? Glyph::Gamepad : Glyph::Monitor));
         b->setIconSize({30, 30});
@@ -340,17 +345,17 @@ void MainWindow::setupCatalog() {
     auto* row = new QHBoxLayout;
     catalog_type_combo_ = combo();
     catalog_type_combo_->setMinimumWidth(165);
-    catalog_type_combo_->addItem("Все игры", "");
-    catalog_type_combo_->addItem("Мои игры", "favorites");
-    catalog_type_combo_->addItem("В Steam", "steam");
-    catalog_type_combo_->addItem("ПК", "client");
-    catalog_type_combo_->addItem("Консоли", "console");
+    addUiItem(catalog_type_combo_, QT_TR_NOOP("All games"), "");
+    addUiItem(catalog_type_combo_, QT_TR_NOOP("My games"), "favorites");
+    addUiItem(catalog_type_combo_, QT_TR_NOOP("Steam"), "steam");
+    addUiItem(catalog_type_combo_, QT_TR_NOOP("PC"), "client");
+    addUiItem(catalog_type_combo_, QT_TR_NOOP("Consoles"), "console");
     connect(catalog_type_combo_, &QComboBox::currentIndexChanged, this, &MainWindow::onCatalogFilterChanged);
     catalog_count_lbl_ = label("");
     catalog_status_ = label("", "notice");
     catalog_status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     catalog_status_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    catalog_refresh_btn_ = iconButton(Glyph::Refresh, "Обновить каталог");
+    catalog_refresh_btn_ = iconButton(Glyph::Refresh, QT_TR_NOOP("Refresh catalog"));
     connect(catalog_refresh_btn_, &QPushButton::clicked, this, &MainWindow::onRefreshGames);
     row->addWidget(catalog_type_combo_);
     row->addSpacing(8);
@@ -368,8 +373,8 @@ void MainWindow::setupCatalog() {
     catalog_empty_->setAlignment(Qt::AlignCenter);
     catalog_grid_->addWidget(catalog_empty_, 0, 0, 2, 6);
     auto* pages = new QHBoxLayout;
-    previous_page_ = iconButton(Glyph::Back, "Предыдущая страница", "back");
-    next_page_ = iconButton(Glyph::Next, "Следующая страница", "back");
+    previous_page_ = iconButton(Glyph::Back, QT_TR_NOOP("Previous page"), "back");
+    next_page_ = iconButton(Glyph::Next, QT_TR_NOOP("Next page"), "back");
     catalog_page_lbl_ = label("");
     pages->addStretch();
     pages->addWidget(previous_page_);
@@ -390,12 +395,13 @@ void MainWindow::setupLogin() {
     auto* icon = label("");
     icon->setPixmap(QIcon(":/assets/gearup-linux.svg").pixmap(50, 50));
     box->addWidget(icon, 0, Qt::AlignHCenter);
-    box->addWidget(label("Вход в GearUP", "title"), 0, Qt::AlignHCenter);
-    box->addWidget(label("Выберите сервис для входа через браузер"), 0, Qt::AlignHCenter);
+    box->addWidget(label(QT_TR_NOOP("Sign in to GearUP"), "title"), 0, Qt::AlignHCenter);
+    box->addWidget(label(QT_TR_NOOP("Choose a service to sign in through your browser")), 0, Qt::AlignHCenter);
     auto* providers = new QGridLayout;
     const QStringList names{"Google", "Steam", "Discord", "VK"};
     for (int i = 0; i < names.size(); ++i) {
-        auto* b = button(names[i], "provider");
+        auto* b = button("", "provider");
+        b->setText(names[i]);
         providers->addWidget(b, i / 2, i % 2);
         connect(b, &QPushButton::clicked, this, [this, key = names[i].toLower()] { onOAuthProvider(key); });
     }
@@ -403,18 +409,16 @@ void MainWindow::setupLogin() {
     auto* divider = label("", "divider");
     divider->setFixedHeight(1);
     box->addWidget(divider);
-    box->addWidget(label("Или войдите по коду из письма"), 0, Qt::AlignHCenter);
+    box->addWidget(label(QT_TR_NOOP("Or sign in with an email code")), 0, Qt::AlignHCenter);
     auto* email = new QHBoxLayout;
     email_edit_ = new QLineEdit;
-    email_edit_->setPlaceholderText("Электронная почта");
-    email_send_btn_ = button("Получить код");
+    email_send_btn_ = button(QT_TR_NOOP("Send code"));
     email->addWidget(email_edit_, 1);
     email->addWidget(email_send_btn_);
     box->addLayout(email);
     email_code_edit_ = new QLineEdit;
-    email_code_edit_->setPlaceholderText("Код подтверждения");
     box->addWidget(email_code_edit_);
-    email_login_btn_ = button("Войти", "primary");
+    email_login_btn_ = button(QT_TR_NOOP("Sign in"), "primary");
     box->addWidget(email_login_btn_);
     connect(email_send_btn_, &QPushButton::clicked, this, &MainWindow::onSendEmailCode);
     connect(email_login_btn_, &QPushButton::clicked, this, &MainWindow::onVerifyEmailCode);
@@ -424,7 +428,7 @@ void MainWindow::setupLogin() {
     oauth_status_label_ = label("", "notice");
     oauth_status_label_->setWordWrap(true);
     status->addWidget(oauth_status_label_, 1);
-    oauth_cancel_btn_ = button("Отмена");
+    oauth_cancel_btn_ = button(QT_TR_NOOP("Cancel"));
     oauth_cancel_btn_->hide();
     status->addWidget(oauth_cancel_btn_);
     box->addLayout(status);
@@ -448,11 +452,11 @@ void MainWindow::showAccount() {
     }
     QMenu menu(this);
     menu.addAction(account_btn_->toolTip())->setEnabled(false);
-    menu.addAction("Сайт GearUP", [] { QDesktopServices::openUrl(QUrl("https://www.gearupbooster.com/")); });
+    menu.addAction(tr("GearUP website"), [] { QDesktopServices::openUrl(QUrl("https://www.gearupbooster.com/")); });
     menu.addSeparator();
-    menu.addAction("Сменить аккаунт", this, &MainWindow::onShowLoginPage)
+    menu.addAction(tr("Switch account"), this, &MainWindow::onShowLoginPage)
         ->setEnabled(!boost_active_ && !boost_starting_);
-    menu.addAction("Выйти из аккаунта", this, &MainWindow::onLogout)
+    menu.addAction(tr("Sign out"), this, &MainWindow::onLogout)
         ->setEnabled(!boost_active_ && !boost_starting_);
     menu.exec(account_btn_->mapToGlobal(QPoint(40 - menu.sizeHint().width(), 48)));
 }
@@ -462,17 +466,17 @@ void MainWindow::refreshAccountHeader() {
     vip_badge_->setVisible(vip);
     QString name =
         loggedIn() ? QString::fromStdString(session_.nickname.empty() ? session_.phone_uid : session_.nickname)
-                   : "Войти в GearUP";
-    QString status = vip ? "VIP активен" : "Подписка VIP";
+                   : tr("Sign in to GearUP");
+    QString status = vip ? tr("VIP active") : tr("VIP membership");
     if (vip && session_.expire_time > 0) {
         const auto date = session_.expire_time > 100000000000LL
                               ? QDateTime::fromMSecsSinceEpoch(session_.expire_time)
                               : QDateTime::fromSecsSinceEpoch(session_.expire_time);
-        status = "VIP до " + date.toString("dd.MM.yyyy");
+        status = tr("VIP until ") + date.toString("dd.MM.yyyy");
     }
-    account_btn_->setToolTip(name + (loggedIn() ? (vip ? "  ·  " + status : "  ·  Без VIP") : ""));
+    account_btn_->setToolTip(name + (loggedIn() ? (vip ? "  ·  " + status : tr("  ·  No VIP")) : ""));
     account_btn_->setAccessibleName(name);
-    membership_btn_->setText(vip ? "Подписка\n" + status : "Аккаунт\nGearUP");
+    membership_btn_->setText(vip ? tr("Membership\n") + status : tr("Account\nGearUP"));
     membership_btn_->setToolTip(account_btn_->toolTip());
 }
 
@@ -481,13 +485,13 @@ void MainWindow::showRegions(int current) {
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     auto* box = sheet(dialog, QString::fromStdString(selected_game_name_));
     dialog->setFixedSize(680, 480);
-    box->addWidget(label("Выберите регион сервера", "title"), 0, Qt::AlignHCenter);
+    box->addWidget(label(QT_TR_NOOP("Select your server region"), "title"), 0, Qt::AlignHCenter);
     auto* list = new QListWidget;
     list->setObjectName("regions");
     for (int i = 0; i < zone_combo_->count(); ++i) list->addItem(zone_combo_->itemText(i));
     list->setCurrentRow(current);
     box->addWidget(list, 1);
-    auto* manual = button("Выбрать узел вручную", "link");
+    auto* manual = button(QT_TR_NOOP("Choose a relay manually"), "link");
     box->addWidget(manual, 0, Qt::AlignRight);
     auto choose = [this, list, dialog](bool quick) {
         if (list->currentRow() < 0) return;
@@ -531,23 +535,23 @@ void MainWindow::setupBoost() {
     hero_game_title_ = label("", "title");
     hero_game_title_->setWordWrap(true);
     hero_game_title_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    hero_game_sub_ = label("00:00:00", "playTime");
-    hero_game_sub_->setToolTip("Время ускорения игры без ожидания запуска и пауз.");
+    hero_game_sub_ = label("", "playTime");
+    hero_game_sub_->setText("00:00:00");
     hero_status_pill_ = label("", "notice");
     hero_status_pill_->setWordWrap(true);
     for (auto* l : {hero_cover_lbl_, hero_game_title_, hero_game_sub_, hero_status_pill_}) {
         l->setAlignment(Qt::AlignCenter);
         left->addWidget(l, 0, l == hero_cover_lbl_ ? Qt::AlignHCenter : Qt::Alignment{});
     }
-    boost_btn_ = button("Ускорить", "primary");
+    boost_btn_ = button(QT_TR_NOOP("Boost game"), "primary");
     boost_btn_->setFixedWidth(182);
     boost_btn_->setEnabled(false);
     left->addWidget(boost_btn_, 0, Qt::AlignHCenter);
     connect(boost_btn_, &QPushButton::clicked, this, &MainWindow::onToggleBoost);
-    auto* settings = button(" Настройки", "link");
+    auto* settings = button(QT_TR_NOOP(" Settings"), "link");
     settings->setIcon(symbol(Glyph::Settings, QColor("#14b6ff")));
     left->addWidget(settings, 0, Qt::AlignHCenter);
-    auto* logs = button("Журнал соединения", "plain");
+    auto* logs = button(QT_TR_NOOP("Connection log"), "plain");
     left->addWidget(logs, 0, Qt::AlignHCenter);
     connect(logs, &QPushButton::clicked, this, [this] { onNavTabChanged(3); });
     left->addStretch();
@@ -568,11 +572,11 @@ void MainWindow::setupBoost() {
         value->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         value->setWordWrap(true);
     }
-    summary->addWidget(label("Регион сервера", "heading"), 0, 0);
+    summary->addWidget(label(QT_TR_NOOP("Server region"), "heading"), 0, 0);
     summary->addWidget(connected_region_, 0, 1);
-    summary->addWidget(label("Игровой узел", "heading"), 1, 0);
+    summary->addWidget(label(QT_TR_NOOP("Relay"), "heading"), 1, 0);
     summary->addWidget(connected_node_, 1, 1);
-    summary->addWidget(label("Игровой трафик", "heading"), 2, 0);
+    summary->addWidget(label(QT_TR_NOOP("Game traffic"), "heading"), 2, 0);
     summary->addWidget(activity_hint_, 2, 1);
     summary->setColumnStretch(1, 1);
     route_panel_ = panel(right);
@@ -583,22 +587,21 @@ void MainWindow::setupBoost() {
     zone_combo_ = combo();
     node_combo_ = combo();
     mode_combo_ = combo();
-    mode_combo_->addItem("Игровые серверы", "routes");
-    mode_combo_->addItem("Все приложения", "global");
-    mode_combo_->addItem("Через gearup-run", "cgroup");
+    addUiItem(mode_combo_, QT_TR_NOOP("Game servers"), "routes");
+    addUiItem(mode_combo_, QT_TR_NOOP("All applications"), "global");
+    addUiItem(mode_combo_, QT_TR_NOOP("Via gearup-run"), "cgroup");
     node_filter_edit_ = new QLineEdit;
     node_filter_edit_->setClearButtonEnabled(true);
-    node_filter_edit_->setPlaceholderText("Город или IP");
     node_filter_edit_->setMinimumWidth(128);
-    refresh_nodes_btn_ = iconButton(Glyph::Refresh, "Обновить узлы и маршруты");
-    probe_ping_btn_ = button("Проверить пинг", "tool");
-    routes->addWidget(label("Регион", "heading"), 0, 0);
+    refresh_nodes_btn_ = iconButton(Glyph::Refresh, QT_TR_NOOP("Refresh relays and routes"));
+    probe_ping_btn_ = button(QT_TR_NOOP("Check ping"), "tool");
+    routes->addWidget(label(QT_TR_NOOP("Region"), "heading"), 0, 0);
     routes->addWidget(zone_combo_, 0, 1, 1, 2);
     routes->addWidget(refresh_nodes_btn_, 0, 3);
-    routes->addWidget(label("Узел", "heading"), 1, 0);
+    routes->addWidget(label(QT_TR_NOOP("Relay"), "heading"), 1, 0);
     routes->addWidget(node_combo_, 1, 1);
     routes->addWidget(node_filter_edit_, 1, 2, 1, 2);
-    routes->addWidget(label("Режим", "heading"), 2, 0);
+    routes->addWidget(label(QT_TR_NOOP("Mode"), "heading"), 2, 0);
     routes->addWidget(mode_combo_, 2, 1);
     routes->addWidget(probe_ping_btn_, 2, 2, 1, 2);
     routes->setColumnStretch(1, 4);
@@ -626,11 +629,9 @@ void MainWindow::setupBoost() {
     launch_hint_ = label("");
     launch_hint_->setWordWrap(true);
     custom_game_edit_ = new QLineEdit;
-    custom_game_edit_->setPlaceholderText("Путь к игре или лаунчеру");
-    browse_game_btn_ = iconButton(Glyph::Folder, "Выбрать файл");
-    launch_custom_btn_ = button("Запустить игру", "primary");
-    copy_steam_btn_ = button("Параметры Steam", "tool");
-    copy_steam_btn_->setToolTip("Скопировать параметры запуска Steam");
+    browse_game_btn_ = iconButton(Glyph::Folder, QT_TR_NOOP("Browse"));
+    launch_custom_btn_ = button(QT_TR_NOOP("Launch game"), "primary");
+    copy_steam_btn_ = button(QT_TR_NOOP("Steam options"), "tool");
 
     launch->addWidget(launch_hint_, 0, 0, 1, 2);
     launch->addWidget(copy_steam_btn_, 0, 2);
@@ -646,12 +647,12 @@ void MainWindow::setupBoost() {
 
     auto* ping = new QGridLayout(panel(right, 1));
     ping->setContentsMargins(17, 10, 17, 12);
-    ping_big_lbl_ = label("— мс", "latency");
+    ping_big_lbl_ = label("", "latency");
     ping_detail_lbl_ = label("");
     ping_detail_lbl_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     ping_detail_lbl_->setWordWrap(true);
     ping_graph_ = new PingGraphWidget;
-    ping->addWidget(label("Задержка", "heading"), 0, 0);
+    ping->addWidget(label(QT_TR_NOOP("Latency"), "heading"), 0, 0);
     ping->addWidget(ping_big_lbl_, 0, 1);
     ping->addWidget(ping_detail_lbl_, 0, 2);
     ping->setColumnStretch(2, 1);
@@ -660,25 +661,26 @@ void MainWindow::setupBoost() {
     auto* stats = new QGridLayout(panel(right));
     stats->setContentsMargins(17, 13, 17, 13);
     stats->setHorizontalSpacing(18);
-    const auto metric = [stats](int col, const QString& title) {
-        auto* value = label("—", "value");
+    const auto metric = [stats](int col, const char* title) {
+        auto* value = label("", "value");
+        value->setText("—");
         stats->addWidget(label(title), 0, col);
         stats->addWidget(value, 1, col);
         stats->setColumnStretch(col, 1);
         return value;
     };
-    metric_tcp_val_ = metric(0, "TCP • активно");
-    metric_udp_val_ = metric(1, "UDP • сессии");
-    metric_tx_val_ = metric(2, "TCP • отправка");
-    metric_rx_val_ = metric(3, "TCP • приём");
-    overlay_btn_ = button(" Статистика поверх окон", "tool");
+    metric_tcp_val_ = metric(0, QT_TR_NOOP("TCP • active"));
+    metric_udp_val_ = metric(1, QT_TR_NOOP("UDP • sessions"));
+    metric_tx_val_ = metric(2, QT_TR_NOOP("TCP • upload"));
+    metric_rx_val_ = metric(3, QT_TR_NOOP("TCP • download"));
+    overlay_btn_ = button(QT_TR_NOOP(" Show overlay"), "tool");
     overlay_btn_->setCheckable(true);
     overlay_btn_->setIcon(symbol(Glyph::Monitor));
     stats->addWidget(overlay_btn_, 2, 0, 1, 2, Qt::AlignLeft);
     connect(overlay_btn_, &QPushButton::toggled, this, [this](bool enabled) {
         refreshOverlay();
         overlay_->setVisible(enabled && boost_active_);
-        overlay_btn_->setText(enabled ? " Скрыть статистику" : " Статистика поверх окон");
+        setUiText(overlay_btn_, enabled ? QT_TR_NOOP(" Hide overlay") : QT_TR_NOOP(" Show overlay"));
     });
     showConnectedLayout(false);
     overlay_ = new QLabel(this, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint |
@@ -688,6 +690,7 @@ void MainWindow::setupBoost() {
     overlay_->setTextFormat(Qt::PlainText);
     overlay_->setStyleSheet(
         "background: #0c1731; color: #52dfff; font-size: 14px; font-weight: 600; padding: 7px 12px;");
+    ping_big_lbl_->setText(tr("— ms"));
     connect(&elapsed_timer_, &QTimer::timeout, this, &MainWindow::refreshPlayTime);
 }
 
@@ -726,27 +729,28 @@ void MainWindow::addPreferences(QMenu* menu) {
         });
         return option;
     };
-    toggle("Быстрое ускорение по нажатию на обложку", quick_boost_);
-    toggle("Запоминать регион игры", remember_region_);
-    toggle("При закрытии во время игры сворачивать в трей", tray_on_close_)->setEnabled(tray_icon_ != nullptr);
+    toggle(tr("Start boosting when I click a game cover"), quick_boost_);
+    toggle(tr("Remember the server region for each game"), remember_region_);
+    toggle(tr("Minimize to tray when closing during a session"), tray_on_close_)->setEnabled(tray_icon_ != nullptr);
 }
 
 void MainWindow::showGameSettings() {
     pending_auto_boost_ = false;
     QMenu menu(this);
     addPreferences(&menu);
+    addLanguageMenu(&menu);
     menu.addSeparator();
-    if (boost_active_) menu.addAction("Запустить игру", this, &MainWindow::onLaunchCustomGame);
-    menu.addAction("Выбрать файл игры", this, &MainWindow::onBrowseCustomGame);
-    menu.addAction("Скопировать параметры Steam", this, &MainWindow::onCopySteamOptions);
+    if (boost_active_) menu.addAction(tr("Launch game"), this, &MainWindow::onLaunchCustomGame);
+    menu.addAction(tr("Choose game file"), this, &MainWindow::onBrowseCustomGame);
+    menu.addAction(tr("Copy Steam launch options"), this, &MainWindow::onCopySteamOptions);
     menu.addSeparator();
-    menu.addAction("Распознавание игры…", this, [this] {
+    menu.addAction(tr("Game detection…"), this, [this] {
         const QString id = QString::fromStdString(selected_gid_);
         bool ok = false;
-        const auto name = QInputDialog::getText(this, "Распознавание игры",
-                                                "Укажите имя исполняемого файла игры без пути.\n"
-                                                "Оставьте поле пустым для автоматического распознавания.\n"
-                                                "Эта настройка влияет только на статус игры и таймер.",
+        const auto name = QInputDialog::getText(this, tr("Game detection"),
+                                                tr("Enter the executable name without its path.\n"
+                                                   "Leave it blank for automatic detection.\n"
+                                                   "This setting only affects game status and the timer."),
                                                 QLineEdit::Normal, game_process_names_.value(id), &ok)
                               .trimmed();
         if (!ok) return;
@@ -767,15 +771,16 @@ void MainWindow::setupLogs() {
     layout->setContentsMargins(40, 0, 40, 35);
     layout->setSpacing(14);
     auto* row = new QHBoxLayout;
-    row->addWidget(label("Журнал и диагностика", "title"), 1);
-    test_conn_btn_ = button("Проверить связь", "primary");
-    auto* copy = button("Копировать");
-    auto* clear = button("Очистить");
+    row->addWidget(label(QT_TR_NOOP("Logs and diagnostics"), "title"), 1);
+    test_conn_btn_ = button(QT_TR_NOOP("Check connection"), "primary");
+    auto* copy = button(QT_TR_NOOP("Copy"));
+    auto* clear = button(QT_TR_NOOP("Clear"));
     row->addWidget(test_conn_btn_);
     row->addWidget(copy);
     row->addWidget(clear);
     layout->addLayout(row);
-    net_diag_lbl_ = label("Маршруты игры ещё не загружены.");
+    net_diag_lbl_ = label("");
+    net_diag_lbl_->setText(tr("Game routes have not loaded yet."));
     net_diag_lbl_->setWordWrap(true);
     layout->addWidget(net_diag_lbl_);
     log_view_ = new QPlainTextEdit;

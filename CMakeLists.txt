@@ -32,18 +32,26 @@ target_compile_options(gearup-linux PRIVATE -Wall -Wextra -Wpedantic)
 if(BUILD_GUI)
     find_package(Qt6 COMPONENTS Widgets Network Svg QUIET)
     if(Qt6Widgets_FOUND AND Qt6Network_FOUND)
+        find_package(Qt6 REQUIRED COMPONENTS LinguistTools)
         set(CMAKE_AUTOMOC ON)
         set(CMAKE_AUTORCC ON)
         add_library(gearup_ui STATIC
             src/gui/game_activity.cpp
             src/gui/steam.cpp
             src/gui/layout.cpp
+            src/gui/language.cpp
             src/gui/library.cpp
             src/gui/widgets.cpp
             src/gui/widgets.hpp
             src/gui/main_window.cpp
             src/gui/main_window.hpp
         )
+        set(translation_file "${CMAKE_CURRENT_BINARY_DIR}/gearup_ru.qm")
+        add_custom_command(OUTPUT "${translation_file}"
+            COMMAND Qt6::lrelease "${CMAKE_CURRENT_SOURCE_DIR}/assets/gearup_ru.ts" -qm "${translation_file}"
+            DEPENDS assets/gearup_ru.ts VERBATIM)
+        qt_add_resources(gearup_ui translations
+            PREFIX "/i18n" BASE "${CMAKE_CURRENT_BINARY_DIR}" FILES "${translation_file}")
         target_link_libraries(gearup_ui PUBLIC gearup_core Qt6::Widgets Qt6::Network)
         target_include_directories(gearup_ui PUBLIC src/gui)
         target_compile_options(gearup_ui PRIVATE -Wall -Wextra -Wpedantic)

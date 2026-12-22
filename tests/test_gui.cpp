@@ -5,6 +5,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QLocale>
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QStackedWidget>
@@ -253,6 +254,85 @@ private slots:
         QCOMPARE(detectGameActivity(game, flows, proc.path()).instances, 0);
     }
 
+    void switchLanguage() {
+        {
+            MainWindow w(true);
+            const bool russian = QLocale().language() == QLocale::Russian;
+            QCOMPARE(w.nav_home_->text(), russian ? QString("Главная") : QString("Home"));
+            w.setLanguage("ru");
+            setAccount(w);
+            w.onSelectGameByGid(w.my_game_cards_.front()->gid(), false);
+            w.displayZones({{"1", "Europe", "eu", "", true}});
+            RelayNode node;
+            node.id = "1";
+            node.name = "Frankfurt";
+            node.ip = "192.0.2.1";
+            node.port = 9876;
+            node.rtt = 9;
+            w.current_nodes_ = {node};
+            w.measured_node_rtt_ = {{"192.0.2.1:9876", 34}};
+            w.repopulateNodeCombo();
+            w.readBoostLine("[boost-ready] session_id=test");
+            w.readBoostLine("[stats] tcp_active=3 tcp_total=5 tcp_tx=100B tcp_rx=200B udp_sessions=2 "
+                            "udp_tx=8 udp_rx=10 flows=");
+            w.relay_ping_ms_ = 34;
+            w.ping_graph_->addSample(43);
+            w.refreshPingLabels();
+            w.overlay_btn_->click();
+            const auto now = monotonic_ms();
+            w.updateGameActivity({1, now - 4500, now});
+            QCOMPARE(w.nav_home_->text(), QString("Главная"));
+            QCOMPARE(w.ping_big_lbl_->text(), QString("~43 мс"));
+            const auto elapsed = w.hero_game_sub_->text();
+            QVERIFY(elapsed != "00:00:00");
+            QMenu menu;
+            w.addLanguageMenu(&menu);
+            auto* languages = menu.actions().first()->menu();
+            QVERIFY(languages);
+            QCOMPARE(languages->title(), QString("Язык"));
+            QCOMPARE(languages->actions().size(), 2);
+            QVERIFY(languages->actions().last()->isChecked());
+            languages->actions().first()->trigger();
+            QCOMPARE(w.hero_game_sub_->text(), elapsed);
+            QCOMPARE(w.metric_tcp_val_->text(), QString("3 / 5"));
+            QCOMPARE(w.metric_udp_val_->text(), QString("2"));
+            QVERIFY(w.metric_udp_val_->toolTip().startsWith("Packets"));
+            w.smoke_test_ = false;
+            w.saveUiPrefs();
+            w.smoke_test_ = true;
+            QCOMPARE(w.language_, QString("en"));
+            QCOMPARE(w.nav_home_->text(), QString("Home"));
+            QCOMPARE(w.mode_combo_->currentText(), QString("Game servers"));
+            QCOMPARE(w.connected_region_->text(), QString("Europe (auto)"));
+            QCOMPARE(w.connected_node_->text(), QString("Auto  ·  Frankfurt  ~43 ms"));
+            QCOMPARE(w.currentSelectedNode()->id, std::string("1"));
+            QCOMPARE(w.hero_status_pill_->text(), QString("Boosting"));
+            QCOMPARE(w.ping_big_lbl_->text(), QString("~43 ms"));
+            QVERIFY(w.ping_detail_lbl_->text().contains("Jitter"));
+            QCOMPARE(w.boost_btn_->text(), QString("Disconnect"));
+            QCOMPARE(w.email_edit_->placeholderText(), QString("Email address"));
+            QVERIFY(w.overlay_->text().contains("Boosting"));
+            QVERIFY(w.elapsed_timer_.isActive());
+            QCOMPARE(w.active_since_ms_, now - 4500);
+            QCOMPARE(w.content_pages_->currentIndex(), 2);
+            QVERIFY(w.boost_active_);
+        }
+        MainWindow restored(true);
+        restored.setLanguage("ru");
+        restored.loadUiPrefs();
+        QCOMPARE(restored.language_, QString("en"));
+        QCOMPARE(restored.nav_catalog_->text(), QString("Games"));
+        restored.openCatalog("");
+        restored.catalog_search_edit_->setText("Counter");
+        restored.setLanguage("ru");
+        QCOMPARE(restored.nav_catalog_->text(), QString("Игры"));
+        QCOMPARE(restored.catalog_search_edit_->text(), QString("Counter"));
+        QCOMPARE(restored.catalog_type_combo_->itemText(0), QString("Все игры"));
+        QCOMPARE(restored.content_pages_->currentIndex(), 1);
+        restored.setLanguage("invalid");
+        QCOMPARE(restored.language_, QString("ru"));
+    }
+
     void liveInstanceTracking() {
         // Two real processes, each holding TCP and UDP sockets. Only the relay
         // reports are synthetic. All connections stay on loopback.
@@ -285,6 +365,7 @@ private slots:
         QCOMPARE(detectGameActivity({"Other Game", {}, {}}, tcp + udp + other).instances, 0);
 
         MainWindow w(true);
+        w.setLanguage("ru");
         w.selected_game_name_ = title.toStdString();
         w.readBoostLine("[boost-ready] session_id=example");
         w.overlay_btn_->click();

@@ -194,7 +194,7 @@ void PingGraphWidget::paintEvent(QPaintEvent*) {
     if (samples_.empty()) {
         p.setPen(mutedCol);
         p.drawText(outer, Qt::AlignCenter,
-                   subtitle_.isEmpty() ? QString("Ожидание замеров задержки...") : subtitle_);
+                   subtitle_.isEmpty() ? tr("Waiting for latency measurements…") : subtitle_);
         return;
     }
 
@@ -473,10 +473,10 @@ void BannerButton::paintEvent(QPaintEvent*) {
         p.drawText(20, 32, "GEARUP  /  LINUX");
         setFontSize(p, 22, true);
         p.setPen(Qt::white);
-        p.drawText(19, 67, "Как ускорить игру");
+        p.drawText(19, 67, tr("How to boost a game"));
         p.setPen(QColor("#a9cbff"));
         setFontSize(p, 14);
-        p.drawText(20, 96, "Открыть руководство");
+        p.drawText(20, 96, tr("Open the guide"));
         symbol(Glyph::Next, QColor("#8adcff")).paint(&p, 180, 84, 15, 15);
     }
     if (underMouse() || hasFocus()) p.fillRect(area, QColor(255, 255, 255, 22));
@@ -505,9 +505,9 @@ GameCardWidget::GameCardWidget(const QString& gid, const QString& title, const Q
         row->addWidget(b);
         connect(b, &QPushButton::clicked, this, callback);
     };
-    action(Glyph::Settings, "Регион и настройки", &GameCardWidget::settingsRequested);
-    if (pinned_) action(Glyph::Promote, "На первое место", &GameCardWidget::promoteRequested);
-    action(pinned_ ? Glyph::Remove : Glyph::Pin, pinned_ ? "Убрать из моих игр" : "Добавить в мои игры",
+    action(Glyph::Settings, tr("Region and settings"), &GameCardWidget::settingsRequested);
+    if (pinned_) action(Glyph::Promote, tr("Move to first position"), &GameCardWidget::promoteRequested);
+    action(pinned_ ? Glyph::Remove : Glyph::Pin, pinned_ ? tr("Remove from my games") : tr("Add to my games"),
            &GameCardWidget::pinRequested);
     auto* v = new QVBoxLayout(this);
     v->setContentsMargins(7, 8, 7, 0);
@@ -565,7 +565,7 @@ void GameCardWidget::paintEvent(QPaintEvent*) {
         p.fillRect(r, shade);
         setFontSize(p, large_ ? 19 : 14, true);
         p.setPen(Qt::white);
-        const QString label = boost_status_.isEmpty() ? "Ускорить" : boost_status_;
+        const QString label = boost_status_.isEmpty() ? tr("Boost game") : boost_status_;
         if (p.fontMetrics().horizontalAdvance(label) + 30 > width()) setFontSize(p, 12, true);
         const int x = (width() - p.fontMetrics().horizontalAdvance(label) - 26) / 2;
         const int y = int(r.bottom()) - (large_ ? 38 : 22);

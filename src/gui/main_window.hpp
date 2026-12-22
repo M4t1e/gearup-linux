@@ -11,10 +11,13 @@
 #include <QProcess>
 #include <QSystemTrayIcon>
 #include <QTimer>
+#include <QTranslator>
+#include <QVariant>
 
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -33,6 +36,10 @@ class QStackedWidget;
 class QHBoxLayout;
 
 namespace gearup::gui {
+
+// Retain source text for live language changes. Game names and user input are never translated.
+void setUiText(QWidget* widget, const char* source);
+void addUiItem(QComboBox* box, const char* source, const QVariant& key = {});
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -91,6 +98,13 @@ private:
     friend class GuiTest;
     bool loggedIn() const;
     void addPreferences(QMenu* menu);
+    void addLanguageMenu(QMenu* menu);
+    void setLanguage(const QString& code);
+    void translateInputs();
+    void retranslateUi();
+    QString zoneLabel(const GameZone& zone) const;
+    QString nodeLabel(const RelayNode& node, bool automatic) const;
+    void refreshPingLabels();
     void showGameSettings();
     void refreshOverlay();
     void showConnectedLayout(bool connected);
@@ -137,7 +151,7 @@ private:
     void updateRouteSummaryLabel();
     void updateTrayState();
     void appendLog(const QString& line);
-    void setBoostUiState(const QString& statusText, bool active, bool busy);
+    void setBoostUiState(const char* statusText, bool active, bool busy);
     void startBoostProcess(const QString& program, const QStringList& args);
     void stopBoostProcess(bool waitForExit);
     void runInBackground(std::function<void()> fn);
@@ -152,6 +166,9 @@ private:
     static QString formatBytes(uint64_t bytes);
     static QString formatRate(double bytesPerSec);
 
+    QTranslator translator_;
+    QTranslator qt_translator_;
+    QString language_ = "en";
     bool smoke_test_ = false;
     bool really_quit_ = false;
     bool tray_notified_ = false;
@@ -193,6 +210,8 @@ private:
 
     ArtCache* art_cache_ = nullptr;
     QSystemTrayIcon* tray_icon_ = nullptr;
+    QAction* tray_show_action_ = nullptr;
+    QAction* tray_quit_action_ = nullptr;
     QAction* tray_stop_action_ = nullptr;
     QTimer ping_timer_;
 
@@ -220,6 +239,7 @@ private:
     QPushButton* nav_boost_ = nullptr;
     QPushButton* account_btn_ = nullptr;
     QLabel* vip_badge_ = nullptr;
+    QPushButton* guide_btn_ = nullptr;
     QPushButton* membership_btn_ = nullptr;
     QStackedWidget* content_pages_ = nullptr;
     QLineEdit* catalog_search_edit_ = nullptr;
@@ -265,6 +285,7 @@ private:
     QPushButton* probe_ping_btn_ = nullptr;
     QPushButton* refresh_nodes_btn_ = nullptr;
 
+    std::optional<int> relay_ping_ms_;
     QLabel* ping_big_lbl_ = nullptr;
     QLabel* ping_detail_lbl_ = nullptr;
     PingGraphWidget* ping_graph_ = nullptr;

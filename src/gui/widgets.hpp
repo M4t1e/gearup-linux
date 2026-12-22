@@ -92,6 +92,7 @@ QIcon symbol(Glyph glyph, QColor color = Qt::white);
 void drawCover(QPainter& painter, const QRectF& area, const QPixmap& artwork);
 
 class BannerButton : public QPushButton {
+    Q_OBJECT
 public:
     explicit BannerButton(bool vip, QWidget* parent = nullptr);
     void paintEvent(QPaintEvent*) override;
