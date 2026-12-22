@@ -4,13 +4,34 @@ An unofficial desktop client for **GearUP Booster PC** on Linux (x86-64). Pick a
 
 You can browse the catalog as a guest. Boosting requires a GearUP account with an active **PC subscription**. The interface is available in **English** and **Russian**.
 
-[Install](#install) · [Start playing](#start-playing) · [Routing modes](#routing-modes) · [Troubleshooting](#troubleshooting) · [Update or uninstall](#update-or-uninstall)
+[Screenshots](#screenshots) · [Install](#install) · [Start playing](#start-playing) · [Routing modes](#routing-modes) · [Troubleshooting](#troubleshooting) · [Update or uninstall](#update-or-uninstall)
 
-<p align="center">
-  <img src="docs/images/boost.png" width="800" alt="GearUP Linux showing an active game connection, the selected region and relay, elapsed time, and a latency graph">
-  <br>
-  <em>The Boost screen with sample connection data.</em>
-</p>
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/home.png"><img src="docs/images/home.png" alt="Home screen with featured games, account, favorites, and diagnostics"></a>
+      <br><strong>Home</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/catalog.png"><img src="docs/images/catalog.png" alt="Game catalog with search, filters, and a grid of game covers"></a>
+      <br><strong>Game catalog</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/settings.png"><img src="docs/images/settings.png" alt="Genshin Impact settings with server region, relay, routing mode, and launch options"></a>
+      <br><strong>Game settings</strong>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/boost.png"><img src="docs/images/boost.png" alt="Active boost with elapsed time, latency graph, and network statistics"></a>
+      <br><strong>Active boost</strong>
+    </td>
+  </tr>
+</table>
+
+*Click a screenshot to view it at full size. The connection statistics are sample data.*
 
 ## Install
 
