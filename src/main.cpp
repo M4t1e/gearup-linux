@@ -54,7 +54,7 @@ void print_usage(const char* argv0) {
         << "  games [--search Q]        List/search games via cmd=95539 (works logged in or guest)\n"
         << "  zones --gid <id>          List zones/servers for a game via cmd=95540 (works logged in or guest)\n"
         << "  nodes --gid <g> --sid <s> List relay nodes via cmd=95541 [--limit N] [--all-types] [--raw]\n"
-        << "  routes --gid <g> --sid <s> [--out FILE] Export game route_table CIDRs for multi-window TPROXY\n"
+        << "  routes --gid <g> --sid <s> [--out FILE] Export game server routes for TPROXY\n"
         << "  boost --gid <g> --sid <s> Connect relay and start Linux TPROXY daemon (needs CAP_NET_ADMIN / sudo)\n"
         << "        [--session-file PATH] [--node-index N] [--node-ip IP --node-port P --node-udp-port U --acc-id ID]\n"
         << "        [--zone-id Z --game-name GN --zone-name ZN --server-name SN --node-pass PW]\n"

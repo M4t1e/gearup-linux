@@ -727,18 +727,15 @@ void MainWindow::resetNodes() {
 void MainWindow::updateRouteSummaryLabel() {
     const auto mode = currentRoutingModeKey();
     if (mode == "routes") {
-        if (current_nodes_.empty())
-            route_summary_lbl_->setText("Ускорение только для игровых серверов.");
-        else if (current_vpn_cidrs_.empty())
+        if (!current_nodes_.empty() && current_vpn_cidrs_.empty())
             route_summary_lbl_->setText("Нет маршрутов игры. Выберите другой режим.");
         else
-            route_summary_lbl_->setText(QString("Только серверы игры  ·  %1 подсетей  ·  Все окна и лаунчеры")
-                                            .arg(current_vpn_cidrs_.size()));
+            route_summary_lbl_->setText("Трафик к игровым серверам автоматически пойдёт через GearUP.");
     } else if (mode == "global") {
         route_summary_lbl_->setText(
             "Внешний IPv4-трафик приложений пользователя пойдёт через GearUP. IPv6 блокируется.");
     } else
-        route_summary_lbl_->setText("Только процессы в gearup.slice. Для них блокируется IPv6.");
+        route_summary_lbl_->setText("Только для игр, запущенных через GearUP или gearup-run. Для них IPv6 блокируется.");
     net_diag_lbl_->setText(
         QString("Режим %1  ·  %2 подсетей  ·  %3 исключений  ·  Регион %4  ·  Сервер %5")
             .arg(mode)
@@ -754,7 +751,7 @@ void MainWindow::onSelectGameByGid(const QString& gid, bool auto_boost) {
         if (gid.toStdString() != selected_gid_) {
             hero_status_pill_->setText("Сначала отключите текущую игру");
             QTimer::singleShot(3200, this, [this] {
-                if (boost_active_ && !stopping_) updateActivityPanel();
+                if (boost_active_ && !stopping_) updateActivityStatus();
             });
         }
         return;
@@ -1137,23 +1134,24 @@ void MainWindow::checkGameActivity(const QByteArray& flows) {
 
 void MainWindow::updateGameActivity(const GameActivity& activity) {
     const auto now = monotonic_ms();
+    const bool was_playing = instance_count_ > 0;
     const bool playing = activity.instances > 0;
     if (playing) {
         last_reply_ms_ = activity.last_ms;
-        if (!instance_count_) {
+        if (!was_playing) {
             active_since_ms_ = std::max(activity.first_ms, last_pause_ms_);
             elapsed_timer_.start(500);
         }
-    } else if (instance_count_) {
+    } else if (was_playing) {
         last_pause_ms_ = std::min(now, last_reply_ms_ + FlowActivity::idle_ms);
         played_ms_ += std::max<int64_t>(0, last_pause_ms_ - active_since_ms_);
         active_since_ms_ = 0;
         elapsed_timer_.stop();
     }
-    if (instance_count_ != activity.instances) {
-        instance_count_ = activity.instances;
-        appendLog(QString("[boost] Инстансов в ускорении: %1").arg(instance_count_));
-        updateActivityPanel();
+    instance_count_ = activity.instances;
+    if (playing != was_playing) {
+        appendLog(playing ? "[boost] Игра получает данные через GearUP." : "[boost] Таймер на паузе.");
+        updateActivityStatus();
         updateGameCards();
         updateTrayState();
     }
@@ -1174,25 +1172,32 @@ void MainWindow::refreshPlayTime() {
     if (overlay_->isVisible()) refreshOverlay();
 }
 
-void MainWindow::updateActivityPanel() {
+void MainWindow::updateActivityStatus() {
     const bool playing = instance_count_ > 0;
-    for (auto* label : {instance_count_lbl_, hero_status_pill_}) {
+    for (auto* label : {activity_hint_, hero_status_pill_}) {
         label->setProperty("playing", playing);
         label->style()->unpolish(label);
         label->style()->polish(label);
     }
     ping_graph_->setBoostActive(playing);
-    instance_count_lbl_->setText(QString::number(instance_count_));
     if (!boost_active_ || stopping_) return;
     hero_status_pill_->setText(playing ? "Игра ускоряется" : "Подключено");
+    activity_hint_->setToolTip(playing
+        ? "Таймер приостановится, если игра перестанет получать ответы от сервера."
+        : "Если вы уже в игре, проверьте «Настройки» → «Распознавание игры».");
     if (playing)
-        activity_hint_->setText("Игра получает ответы от сервера через GearUP.");
+        activity_hint_->setText("Игра получает данные через GearUP");
     else if (played_ms_)
-        activity_hint_->setText("Игровой трафик прекратился. Таймер на паузе.");
+        activity_hint_->setText("Нет ответов от сервера. Таймер на паузе.");
     else if (currentRoutingModeKey() == "cgroup")
-        activity_hint_->setText("Ждём ответ сервера. Запустите игру через gearup-run.");
+        activity_hint_->setText("Ожидаем игру. Запустите её через GearUP или gearup-run.");
     else
-        activity_hint_->setText("Ждём трафик игры. Таймер запустится с первым ответом сервера.");
+        activity_hint_->setText("Ожидаем первый ответ игрового сервера");
+}
+
+QString MainWindow::connectionStatus() const {
+    if (instance_count_) return "Игра ускоряется";
+    return played_ms_ ? "Подключено · Таймер на паузе" : "Подключено · Ожидание игры";
 }
 
 QString MainWindow::cardStatus() const {
@@ -1222,7 +1227,7 @@ void MainWindow::setBoostUiState(const QString& statusText, bool active, bool bu
     elapsed_timer_.stop();
     hero_game_sub_->setText("00:00:00");
     showConnectedLayout(active);
-    updateActivityPanel();
+    updateActivityStatus();
     if (!active) overlay_->hide();
     updateLauncherHint();
     for (QWidget* w : QList<QWidget*>{mode_combo_, zone_combo_, node_combo_, node_filter_edit_,
@@ -1236,10 +1241,9 @@ void MainWindow::updateTrayState() {
     if (!tray_icon_) return;
     if (tray_stop_action_) tray_stop_action_->setEnabled(boost_active_ || boost_starting_);
     if (boost_active_) {
-        const auto status = instance_count_ ? QString("Игра ускоряется  •  Инстансов %1").arg(instance_count_)
-                                            : QString("Подключено  •  Ожидание игры");
         tray_icon_->setToolTip(
-            QString("GearUP Linux — %1 • %2").arg(QString::fromStdString(selected_game_name_), status));
+            QString("GearUP Linux — %1 • %2").arg(QString::fromStdString(selected_game_name_),
+                                                  connectionStatus()));
     } else if (boost_starting_) {
         tray_icon_->setToolTip("GearUP Linux — Подключение...");
     } else {
@@ -1261,7 +1265,7 @@ void MainWindow::onToggleBoost() {
     }
     const RelayNode* chosen = currentSelectedNode();
     if (!chosen) {
-        QMessageBox::warning(this, "GearUP Linux", "Нет выбранной ноды ускорения.");
+        QMessageBox::warning(this, "GearUP Linux", "Выберите игровой узел.");
         return;
     }
 
@@ -1271,8 +1275,8 @@ void MainWindow::onToggleBoost() {
         if (current_vpn_cidrs_.empty()) {
             QMessageBox::warning(
                 this, "GearUP Linux",
-                "Для этой игры сервер не вернул таблицу маршрутов (route_table).\n"
-                "Переключите режим ускорения на «Весь трафик системы» или «Только gearup.slice».");
+                "GearUP не нашёл маршруты для этой игры.\n"
+                "Выберите режим «Через gearup-run» или «Все приложения».");
             return;
         }
         routesPath = activeRoutesPath();
@@ -1498,8 +1502,10 @@ void MainWindow::updateLauncherHint() {
                                                 : "Путь к игре или лаунчеру");
     if (steam && currentRoutingModeKey() == "cgroup")
         launch_hint_->setText("Сначала добавьте gearup-run в параметры запуска Steam.");
+    else if (currentRoutingModeKey() == "cgroup")
+        launch_hint_->setText("Запустите игру здесь или через gearup-run.");
     else if (steam)
-        launch_hint_->setText("Игра установлена в Steam. Запуск через Steam.");
+        launch_hint_->setText("Можно запустить игру прямо из Steam.");
     else
         launch_hint_->setText("Игру можно запустить здесь или через свой лаунчер.");
 }

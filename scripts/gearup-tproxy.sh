@@ -177,7 +177,7 @@ ${bypass_rule}
     }
 }
 EOF
-        echo "[gearup-tproxy] mode=routes (${#vpn_list[@]} game subnets, ${#bypass_list[@]} bypass subnets; multi-window & all launchers auto-boosted)"
+        echo "[gearup-tproxy] mode=routes (${#vpn_list[@]} game subnets, ${#bypass_list[@]} bypass subnets)"
 
     elif [[ "${MODE}" == "global" ]]; then
         if [[ -z "${TARGET_UID}" || "${TARGET_UID}" == "0" ]]; then
@@ -225,7 +225,7 @@ ${ipv6_rule}
     }
 }
 EOF
-        echo "[gearup-tproxy] mode=global (all IPv4 windows & apps of uid=${TARGET_UID})"
+        echo "[gearup-tproxy] mode=global (external IPv4 traffic for uid=${TARGET_UID})"
 
     elif [[ "${MODE}" == "cgroup" ]]; then
         if [[ -z "${TARGET_UID}" || "${TARGET_UID}" == "0" ]]; then

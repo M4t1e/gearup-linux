@@ -97,7 +97,8 @@ private:
     void checkGameActivity(const QByteArray& flows);
     void updateGameActivity(const GameActivity& activity);
     void refreshPlayTime();
-    void updateActivityPanel();
+    void updateActivityStatus();
+    QString connectionStatus() const;
     void updateGameCards();
     QString cardStatus() const;
     void resetGameSelection();
@@ -254,8 +255,6 @@ private:
     QLabel* connected_region_ = nullptr;
     QLabel* connected_node_ = nullptr;
     QWidget* launcher_panel_ = nullptr;
-    QWidget* activity_panel_ = nullptr;
-    QLabel* instance_count_lbl_ = nullptr;
     QLabel* activity_hint_ = nullptr;
     QPushButton* overlay_btn_ = nullptr;
     QComboBox* mode_combo_ = nullptr;

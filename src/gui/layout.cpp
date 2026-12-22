@@ -563,7 +563,8 @@ void MainWindow::setupBoost() {
     summary->setVerticalSpacing(10);
     connected_region_ = label("", "notice");
     connected_node_ = label("", "notice");
-    for (auto* value : {connected_region_, connected_node_}) {
+    activity_hint_ = label("", "notice");
+    for (auto* value : {connected_region_, connected_node_, activity_hint_}) {
         value->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         value->setWordWrap(true);
     }
@@ -571,6 +572,8 @@ void MainWindow::setupBoost() {
     summary->addWidget(connected_region_, 0, 1);
     summary->addWidget(label("Игровой узел", "heading"), 1, 0);
     summary->addWidget(connected_node_, 1, 1);
+    summary->addWidget(label("Игровой трафик", "heading"), 2, 0);
+    summary->addWidget(activity_hint_, 2, 1);
     summary->setColumnStretch(1, 1);
     route_panel_ = panel(right);
     auto* routes = new QGridLayout(route_panel_);
@@ -580,9 +583,9 @@ void MainWindow::setupBoost() {
     zone_combo_ = combo();
     node_combo_ = combo();
     mode_combo_ = combo();
-    mode_combo_->addItem("Авто-маршруты игры", "routes");
-    mode_combo_->addItem("Весь трафик системы", "global");
-    mode_combo_->addItem("Только gearup.slice", "cgroup");
+    mode_combo_->addItem("Игровые серверы", "routes");
+    mode_combo_->addItem("Все приложения", "global");
+    mode_combo_->addItem("Через gearup-run", "cgroup");
     node_filter_edit_ = new QLineEdit;
     node_filter_edit_->setClearButtonEnabled(true);
     node_filter_edit_->setPlaceholderText("Город или IP");
@@ -615,25 +618,6 @@ void MainWindow::setupBoost() {
         else
             onRefreshNodes();
     });
-
-    activity_panel_ = panel(right);
-    auto* activity = new QGridLayout(activity_panel_);
-    activity->setContentsMargins(18, 16, 18, 16);
-    activity->setHorizontalSpacing(18);
-    activity->setVerticalSpacing(4);
-    activity->setColumnStretch(1, 1);
-    instance_count_lbl_ = label("0", "instances");
-    instance_count_lbl_->setAlignment(Qt::AlignCenter);
-    instance_count_lbl_->setMinimumSize(72, 66);
-    instance_count_lbl_->setAccessibleName("Инстансы с ускорением");
-    activity_hint_ = label("");
-    activity_hint_->setWordWrap(true);
-    activity->addWidget(instance_count_lbl_, 0, 0, 2, 1);
-    activity->addWidget(label("Инстансы с ускорением", "heading"), 0, 1, Qt::AlignBottom);
-    activity->addWidget(activity_hint_, 1, 1, Qt::AlignTop);
-    activity_panel_->setToolTip(
-        "Считаются процессы игры, получившие данные через GearUP за последние 10 секунд.\n"
-        "Если игра не распознаётся, откройте «Настройки» → «Процесс игры».");
 
     launcher_panel_ = panel(right);
     auto* launch = new QGridLayout(launcher_panel_);
@@ -711,7 +695,6 @@ void MainWindow::showConnectedLayout(bool connected) {
     route_panel_->setVisible(!connected);
     connected_panel_->setVisible(connected);
     launcher_panel_->setVisible(!connected);
-    activity_panel_->setVisible(connected);
     overlay_btn_->setVisible(connected);
     if (connected) {
         connected_region_->setText(zone_combo_->currentText());
@@ -723,11 +706,9 @@ void MainWindow::showConnectedLayout(bool connected) {
 }
 
 void MainWindow::refreshOverlay() {
-    const auto status = instance_count_ > 0 ? QString("Ускоряется  ·  Инстансов %1").arg(instance_count_)
-                                            : QString("Подключено  ·  Ожидание игры");
     overlay_->setText(QString("GearUP    %1    ·    %2    ·    %3    ·    ↓ %4    ↑ %5")
-                          .arg(status, ping_big_lbl_->text(), hero_game_sub_->text(), metric_rx_val_->text(),
-                               metric_tx_val_->text()));
+                          .arg(connectionStatus(), ping_big_lbl_->text(), hero_game_sub_->text(),
+                               metric_rx_val_->text(), metric_tx_val_->text()));
     overlay_->adjustSize();
     const auto area = screen()->availableGeometry();
     overlay_->move(area.right() - overlay_->width() - 16, area.top() + 16);
@@ -755,13 +736,17 @@ void MainWindow::showGameSettings() {
     QMenu menu(this);
     addPreferences(&menu);
     menu.addSeparator();
-    menu.addAction("Процесс игры…", this, [this] {
+    if (boost_active_) menu.addAction("Запустить игру", this, &MainWindow::onLaunchCustomGame);
+    menu.addAction("Выбрать файл игры", this, &MainWindow::onBrowseCustomGame);
+    menu.addAction("Скопировать параметры Steam", this, &MainWindow::onCopySteamOptions);
+    menu.addSeparator();
+    menu.addAction("Распознавание игры…", this, [this] {
         const QString id = QString::fromStdString(selected_gid_);
         bool ok = false;
-        const auto name = QInputDialog::getText(this, "Процесс игры",
-                                                "Имя файла игры, например GenshinImpact.exe.\n"
+        const auto name = QInputDialog::getText(this, "Распознавание игры",
+                                                "Укажите имя исполняемого файла игры без пути.\n"
                                                 "Оставьте поле пустым для автоматического распознавания.\n"
-                                                "Эта настройка влияет только на счётчик и таймер.",
+                                                "Эта настройка влияет только на статус игры и таймер.",
                                                 QLineEdit::Normal, game_process_names_.value(id), &ok)
                               .trimmed();
         if (!ok) return;
@@ -772,9 +757,6 @@ void MainWindow::showGameSettings() {
         ++activity_request_;
         saveUiPrefs();
     });
-    if (boost_active_) menu.addAction("Запустить игру", this, &MainWindow::onLaunchCustomGame);
-    menu.addAction("Выбрать файл игры", this, &MainWindow::onBrowseCustomGame);
-    menu.addAction("Скопировать параметры Steam", this, &MainWindow::onCopySteamOptions);
     menu.exec(boost_btn_->mapToGlobal(QPoint(0, boost_btn_->height() + 30)));
 }
 

@@ -9,11 +9,6 @@ QLabel#notice { color: #59c9ff; font-size: 13px; }
 QLabel#value { color: white; font-size: 15px; font-weight: 600; }
 QLabel#latency { color: #35e2ff; font-size: 25px; font-weight: 700; }
 QLabel#playTime { color: white; font-size: 20px; font-weight: 600; }
-QLabel#instances {
-  background: #132e55; color: #59c9ff; border-radius: 8px;
-  font-size: 34px; font-weight: 700; padding: 0 8px;
-}
-QLabel#instances[playing="true"] { background: #0a3942; color: #2cedca; }
 QLabel#notice[playing="true"] { color: #2cedca; font-weight: 600; }
 QLabel#divider { background: #253760; }
 QFrame#panel {

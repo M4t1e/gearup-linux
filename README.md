@@ -1,50 +1,44 @@
-# gearup-linux
+# GearUP Linux
 
-Неофициальный клиент **GearUP Booster PC** для **Linux (x86_64)**. Работает нативно на C++20 и Qt6. Графический интерфейс ориентирован на [Windows-версию GearUP](https://www.gearupbooster.com/support/how-to-use-gearup.html). Также доступен консольный режим.
+An unofficial desktop client for **GearUP Booster PC** on Linux (x86-64). Pick a game and its server region, then launch it as usual through Steam, Wine, Proton, or your preferred launcher. GearUP Linux selects a relay, shows estimated latency, and tracks how long your game uses the connection.
 
-> Для просмотра каталога достаточно гостевого доступа. Для ускорения нужен собственный аккаунт с действующей подпиской GearUP Booster PC. Вход проходит через сервисы GearUP.
+You can browse the catalog as a guest. Boosting requires a GearUP account with an active **PC subscription**. The desktop interface is in Russian. The steps below include the labels you’ll see in the app.
 
-## Как это работает
+[Install](#install) · [Start playing](#start-playing) · [Routing modes](#routing-modes) · [Troubleshooting](#troubleshooting) · [Update or uninstall](#update-or-uninstall)
 
-```
-  GearUP Linux GUI (Qt6)
-   ├─ Главная, поиск с подсказками, полный каталог и закреплённые игры
-   ├─ Вход через браузер (Google, Steam, Discord, VK) или код из письма
-   ├─ Выбор региона, автоматический подбор узла или ручное подключение
-   ├─ Запуск через Steam или выбранный исполняемый файл
-   └─ График задержки, счётчики TCP/UDP, окно статистики и системный трей
-        │
-        ▼  Linux nftables TPROXY (SO_MARK=0x79 анти-петля) -> TCP 127.0.0.1:19800, UDP 127.0.0.1:19801
-  gearup-linux (C++20 epoll daemon, ~10 MB RAM)
-   ├─ Control Plane: TCP glg.booster.gearupportal.com:8764 (Protobuf v9300 + RSA-512 -> Stateful RC4)
-   ├─ Relay Control: TCP <node_ip>:<port> (ProxyPacket + RC2-128-ECB + <channel>@<uid> + 60s heartbeat)
-   └─ Data Plane:    TCP ProxyPacket cmd=8 + UDP new_udp_proto (14B header + XOR, мультиплексирование channel_id)
-```
+<p align="center">
+  <img src="docs/images/boost.png" width="800" alt="GearUP Linux showing an active game connection, the selected region and relay, elapsed time, and a latency graph">
+  <br>
+  <em>The Boost screen with sample connection data.</em>
+</p>
 
-Полная спецификация протокола (реверс официальной сборки GearUP PC `2.59.0.490` / `9240`): [docs/PROTOCOL.md](docs/PROTOCOL.md).
+## Install
 
-## Быстрая установка (GUI + ярлык в меню приложений)
+### 1. Install dependencies
 
-### 1. Зависимости
+Choose your distribution. The desktop app needs a running polkit authentication agent and a Linux kernel with nftables TPROXY support.
 
-**Arch Linux / CachyOS / SteamOS:**
+**Arch Linux / CachyOS**
+
 ```bash
-sudo pacman -S --needed base-devel cmake ninja openssl zlib curl qt6-base qt6-svg nftables iproute2 polkit
+sudo pacman -S --needed git base-devel cmake ninja openssl curl qt6-base qt6-svg nftables iproute2 polkit
 ```
 
-**Ubuntu / Debian:**
+**Debian / Ubuntu**
+
 ```bash
-sudo apt install build-essential cmake ninja-build libssl-dev zlib1g-dev libcurl4-openssl-dev qt6-base-dev qt6-svg-dev nftables iproute2 pkexec
+sudo apt install git build-essential cmake ninja-build libssl-dev zlib1g-dev libcurl4-openssl-dev qt6-base-dev qt6-svg-dev nftables iproute2 pkexec
 ```
 
-**Fedora:**
+**Fedora**
+
 ```bash
-sudo dnf install gcc-c++ cmake ninja-build openssl-devel zlib-devel libcurl-devel qt6-qtbase-devel qt6-qtsvg-devel nftables iproute polkit
+sudo dnf install git gcc-c++ cmake ninja-build openssl-devel zlib-ng-compat-devel libcurl-devel qt6-qtbase-devel qt6-qtsvg-devel nftables iproute polkit
 ```
 
-*(Если нужен только консольный бинарник без GUI — собирайте с `-DBUILD_GUI=OFF`.)*
+### 2. Build and install the app
 
-### 2. Сборка и установка
+Run these commands as your regular desktop user.
 
 ```bash
 git clone https://github.com/M4t1e/gearup-linux.git
@@ -52,80 +46,114 @@ cd gearup-linux
 ./install.sh
 ```
 
-Скрипт `./install.sh` сам соберёт `gearup-linux` и `gearup-linux-gui`, положит бинарники в `~/.local/bin/` и добавит иконку **GearUP Linux** в меню приложений (`sudo` для установки не нужен).
+The installer builds the desktop app and command-line client, installs them under `~/.local`, and adds **GearUP Linux** to your applications menu. You can also start it with `~/.local/bin/gearup-linux-gui`.
 
-Для обновления запустите `./install.sh` ещё раз. Чтобы удалить установленные файлы, используйте `./uninstall.sh`.
+## Start playing
 
-## Первое подключение
+1. Press **Ctrl+F**, search for your game, and click its cover. Sign in through your browser or use the code sent to your email.
+2. Choose the region where your **game server** is located. Leave the relay on **Auto** for the first connection. To pick a relay yourself, use the gear icon on the cover and click **Boost** (Ускорить).
+3. Approve the system prompt. The network helper uses `pkexec` to set up temporary routing rules.
+4. Once you see **Connected** (Подключено), launch the game as usual. In the default mode, you can also connect while the game is running.
 
-1. Откройте **GearUP Linux** из меню приложений. Нажмите **Ctrl+F** и введите название игры. Поиск учитывает псевдонимы из каталога, например `геншин`. Нажмите **Enter**, чтобы открыть первое совпадение. Во вкладке **Игры** страницы переключаются стрелками или колесом мыши.
-2. Нажмите на обложку и войдите в GearUP. Если доступно несколько регионов, выберите нужный. При повторном запуске клиент использует сохранённый регион игры. В меню **☰ → Настройки** можно отключить запоминание и быстрое ускорение.
-3. Подтвердите системный запрос `pkexec`. Статус **Подключено** означает, что туннель готов. В режиме авто-маршрутов запустите игру как обычно. Уже запущенную игру можно оставить открытой. Для запуска через Steam или выбранный файл откройте **Настройки → Запустить игру**.
-4. Для остановки нажмите **Отключить**. Если доступен системный трей, закрытие окна во время ускорения по умолчанию оставляет туннель активным. Остановить его можно через меню значка в трее.
+**Boosting** (Игра ускоряется) appears when the client delivers the first server reply to your game through GearUP. That starts the timer. It pauses when the game closes its connections or receives no replies for 10 seconds, then resumes when traffic returns.
 
-При наведении на обложку значок **+** закрепляет игру, стрелка переносит её на первое место, а крестик убирает из избранного. На главной видны первые четыре закреплённые игры. Свободные места занимают рекомендации. Раздел **Мои игры** показывает весь список закреплённых игр.
+Click **Disconnect** (Отключить) to stop boosting and reset the timer. Closing the window during a session normally keeps GearUP running in the system tray. You can also stop it from the tray menu.
 
-### Как понять, что игра ускоряется
+## Routing modes
 
-Статус **Игра ускоряется** появляется, когда туннель передал ответ сервера в TCP- или UDP-сокет выбранной игры. С этого момента идёт таймер. Проверки пинга и фоновый трафик других приложений его не запускают. Статус подтверждает передачу данных через GearUP. Изменение пинга зависит от маршрута.
+Use the gear icon on a game cover to change the mode before connecting. **Game servers** is the default and works with your usual launcher.
 
-В блоке **Инстансы с ускорением** каждое совпадение соответствует отдельному процессу игры. Несколько сокетов одного процесса считаются один раз. Все инстансы используют общий узел и общий таймер. Показатели обновляются примерно раз в секунду. Если все игровые соединения закрылись или 10 секунд нет ответов, таймер встаёт на паузу. При возобновлении трафика отсчёт продолжается. Отключение сбрасывает время.
-
-Для подсчёта клиент сопоставляет адреса соединений с сокетами процессов текущего пользователя через `/proc`. Имя игры и её псевдонимы берутся из каталога. Если процесс не распознан, укажите имя файла, например `GenshinImpact.exe`, в **Настройки → Процесс игры**. Пустое поле возвращает автоматическое определение. При ограниченном доступе к `/proc` или очень коротких соединениях счётчик может пропустить процесс. Распознавание не меняет маршрутизацию.
-
-### Узлы и маршруты
-
-Для ручной настройки нажмите шестерёнку на обложке. В режиме **Авто** клиент проверяет до 12 узлов и выбирает ответивший узел с наименьшей суммой времени TCP-подключения и задержки дальнейшего участка, если GearUP её передал. Значение на графике — оценка, которая может отличаться от пинга в игре. Для повторной проверки нажмите **Проверить пинг**.
-
-| Режим | Какой трафик проходит через туннель |
+| Mode | What goes through GearUP |
 | --- | --- |
-| **Авто-маршруты игры** | IPv4-подсети игровых серверов из `route_table` за вычетом исключений. Подходит для нескольких окон и разных лаунчеров. |
-| **Весь трафик системы** | Внешний TCP/UDP-трафик IPv4 текущего пользователя с исключениями для служебных адресов. Требует отдельного нажатия **Ускорить**. |
-| **Только gearup.slice** | Процессы в `gearup.slice`. Для Steam скопируйте **Параметры Steam** в параметры запуска конкретной игры. Для запуска из терминала используйте `gearup-run`. |
+| **Game servers** (Игровые серверы) | Traffic to the game server networks listed by GearUP. This applies to any app connecting to those addresses. |
+| **Via gearup-run** (Через gearup-run) | Traffic from programs launched in `gearup.slice`. This mode requires systemd and cgroup v2. |
+| **All applications** (Все приложения) | External traffic from apps running under your Linux user account. Click **Boost** to confirm this mode. |
 
-В режимах `global` и `cgroup` скрипт по умолчанию блокирует внешний IPv6 в выбранной области. Для всех режимов требуется поддержка nftables TPROXY. После подключения кнопка **Статистика поверх окон** показывает таймер, оценку задержки и скорость TCP. Видимость поверх полноэкранной игры зависит от оконного менеджера.
+The client routes TCP and UDP over IPv4. It skips local networks and selected service addresses. **Via gearup-run** and **All applications** also block non-loopback IPv6 for the affected apps by default.
 
-Каталог и обложки кэшируются локально. При сбое обновления откройте **Игры** и нажмите кнопку обновления. Диагностика и журнал доступны на главной. Настройки сохраняются в `~/.config/gearup-linux/ui.json` или в соответствующем каталоге `XDG_CONFIG_HOME`.
+<details>
+<summary>Using gearup-run with Steam or a standalone game</summary>
 
-## Сборка вручную и тесты
+For Steam, open **Settings → Copy Steam launch options** (Настройки → Скопировать параметры Steam) on the Boost screen. Paste the result into the game's **Properties → General → Launch Options** in Steam. Connect in GearUP, then start the game from Steam.
+
+For a standalone game, choose its Linux executable under **Settings → Choose game file**. Connect, then use **Settings → Launch game**. You can also run `~/.local/bin/gearup-run` followed by the game command and its arguments.
+
+</details>
+
+## Troubleshooting
+
+**The timer stays at zero while I'm playing.** Check that the selected region matches the game server. If the game is already online, open **Settings → Game detection** (Настройки → Распознавание игры) and enter the game's executable name without its path. Clear the field to restore automatic detection. This setting affects the status and timer only. Restricted access to `/proc` can prevent detection.
+
+**The in-game ping differs from the graph.** The graph estimates the time to reach the relay and includes the onward delay when GearUP provides it. Compare routes using the game's own ping display. You can test another relay with **Check ping** (Проверить пинг).
+
+**GearUP won't connect.** Open **Diagnostics** (Диагностика) on the home screen and select **Check connection** (Проверить связь). If the system prompt never appears, check that `pkexec` is installed and your desktop's polkit agent is running.
+
+## Update or uninstall
+
+Disconnect and quit GearUP from the tray first. To update, run these commands in the cloned repository.
 
 ```bash
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+git pull --ff-only
+./install.sh
+```
+
+Run `./uninstall.sh` from the same directory to remove the app. Settings and sign-in data remain in `~/.config/gearup-linux/` or `$XDG_CONFIG_HOME/gearup-linux/`. Keep `session.json` private.
+
+## Command line and development
+
+<details>
+<summary>Use the command-line client after installation</summary>
+
+Run the following commands in the same Bash session. Open a link printed by `login` to sign in. The desktop app and CLI share the saved session, so you can skip login if you're already signed in.
+
+```bash
+gu="$HOME/.local/bin/gearup-linux"
+"$gu" login
+```
+
+Search for a game, then enter the `gid` and `sid` values shown for your game and server.
+
+```bash
+"$gu" games --search "Counter-Strike"
+read -rp 'Game ID (gid) > ' gid
+"$gu" zones --gid "$gid"
+read -rp 'Server ID (sid) > ' sid
+"$gu" nodes --gid "$gid" --sid "$sid" --limit 5
+```
+
+If the desktop app is boosting a game, click **Disconnect** first. This example uses the default game server routes. Leave the terminal open while playing. Type `STOP` and press Enter to disconnect and let the helper remove its routing rules.
+
+```bash
+config="${XDG_CONFIG_HOME:-$HOME/.config}/gearup-linux"
+helpers="$HOME/.local/share/gearup-linux"
+"$gu" routes --gid "$gid" --sid "$sid" --out "$config/active_routes.txt" &&
+  sudo "$helpers/gearup-elevated-boost.sh" --mode routes --uid "$(id -u)" \
+    --session-file "$config/session.json" --routes-file "$config/active_routes.txt" \
+    --bin "$gu" --tproxy "$helpers/gearup-tproxy.sh" --gid "$gid" --sid "$sid"
+```
+
+</details>
+
+<details>
+<summary>Build from source and run tests</summary>
+
+The project uses C++20, CMake 3.20 or later, OpenSSL, zlib, and libcurl. The desktop app uses Qt 6 Widgets, Network, and SVG. Qt Test enables the desktop workflow tests.
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_GUI=ON
 cmake --build build
-ctest --test-dir build --output-on-failure -V
+ctest --test-dir build --output-on-failure
 ```
 
-Запуск GUI прямо из папки сборки (без установки):
-```bash
-./build/gearup-linux-gui
-```
+Run `./build/gearup-linux-gui` to try the app without installing it. Tests use local fixtures. The UDP routing test runs in an isolated Linux network namespace and may be skipped if `unshare`, `ip`, `nft`, or TPROXY support is unavailable.
 
-## Использование через CLI (если без GUI)
+For a CLI-only build without Qt, use a separate build directory.
 
 ```bash
-gearup-linux test-handshake
-gearup-linux login
-gearup-linux games --search Genshin
-gearup-linux zones --gid <GID>
-gearup-linux nodes --gid <GID> --sid <SID>
-
-# Терминал 1:
-sudo ./scripts/gearup-tproxy.sh up --uid "$(id -u)"
-sudo gearup-linux boost --session-file "$HOME/.config/gearup-linux/session.json" --gid <GID> --sid <SID> --verbose
-
-# Терминал 2 (от обычного пользователя):
-gearup-genshin
-# или:
-gearup-run <команда> [аргументы...]
+cmake -S . -B build-cli -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_GUI=OFF
+cmake --build build-cli --target gearup-linux
 ```
 
-## Проверки
+</details>
 
-При наличии Qt6 Test цель `gearup_gui_workflows` проверяет поиск и навигацию, избранное, выбор региона и узла, перенос настроек, манифесты Steam, обработку статистики и остановку тестового процесса. Проверки интерфейса используют временный профиль и тестовые данные без запуска `pkexec`.
-
-- **Проверено unit-тестами + локальным mock-relay + offscreen GUI smoke-test (`ctest`):** MD5 (`AdjustKeySize`), Stateful RC4, RC2-128-ECB (RFC 2268 + побайтно с OpenSSL `EVP_rc2_ecb`), RSA-512 keygen/PKCS#1 v1.5, Protobuf `ControlPacket`/`ProxyPacket`, zlib, 14-байтный `new_udp_proto` + XOR, локаленезависимый JSON-парсер (`ru_RU.UTF-8`), нормализация и слияние CIDR `route_table`, TCP `cmd=8` + UDP XOR mock-relay, запуск и закрытие Qt6 GUI (`QT_QPA_PLATFORM=offscreen`).
-- **Ранее проверено на реальных серверах GearUP с оплаченным аккаунтом** —  Google OAuth → `95554` → `95537` (v9300, `200 OK`) → `95539` (3 804 игры) → `95540` (регионы Genshin) → `95541` (335 `tun2proxy`-нод + 335 объединённых `route_table` VPN-подсетей без перекрытий) → `95556` `StartAcc` → `Tun2ProxySocket` `cmd=1` (`<channel>@<uid>`, `result=0`, `session_id`) → `cmd=4` heartbeat → живой `nftables TPROXY` TCP (выход `CF-RAY: FRA`, Франкфурт) и UDP (`new_udp_proto` с сохранением `channel_id` для мультиокон).
-
-## Лицензия
-
-MIT — см. [LICENSE](LICENSE).
+[Protocol notes](docs/PROTOCOL.md) · [MIT license](LICENSE)
